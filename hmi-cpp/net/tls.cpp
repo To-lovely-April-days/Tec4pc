@@ -136,6 +136,7 @@ struct TlsStream : Stream {
         if (ok_) mbedtls_ssl_close_notify(&ssl_);       // 告诉对面「我正常关的」，不是断线
         mbedtls_ssl_free(&ssl_);
         mbedtls_ssl_config_free(&conf_);
+        if (own_cert_) { mbedtls_pk_free(&key_); mbedtls_x509_crt_free(&crt_); }
         mbedtls_ctr_drbg_free(&drbg_);
         mbedtls_entropy_free(&ent_);
     }
@@ -162,37 +163,72 @@ struct TlsStream : Stream {
 
     long long sock_ = -1;
     bool ok_ = false;
+    bool own_cert_ = false;          // 服务端这头：证书和私钥是这条连接自己的一份
     mbedtls_entropy_context ent_;
     mbedtls_ctr_drbg_context drbg_;
     mbedtls_ssl_config conf_;
     mbedtls_ssl_context ssl_;
+    mbedtls_x509_crt crt_;
+    mbedtls_pk_context key_;
 };
 }  // namespace
 
 struct TlsIdentity::Impl {
     std::string dir;
     mbedtls_entropy_context ent;
-    mbedtls_ctr_drbg_context drbg;
-    mbedtls_x509_crt crt;
-    mbedtls_pk_context key;
-    mutable std::mutex mu;        // 管着 crt / key / drbg：握手要用它们，换证书要改它们
-    std::string created;
+    mbedtls_ctr_drbg_context drbg;   // 只给「生成证书」用；每条连接握手时用的是它自己的
+    // 这把锁只护下面三样（两段 PEM 文本和算好的证书信息），拿着它只做字符串拷贝，微秒级。
+    // **握手期间一定不能拿着任何锁**：握手最长要等 10 秒（对方不说话就一直等），
+    // 而设置页问一次 sys.info 就要读这里的指纹，它是在控制核心那把大锁里问的——
+    // 一条卡住的握手会顺着「证书锁 → 核心锁 → 节拍线程」把整个控制循环停 10 秒。
+    // 炉子十秒不刷输出、不查联锁，是安全问题（用户 2026-11-29 指出来的）。
+    // 所以每条连接自己拿一份证书和私钥（从这两段 PEM 现解，几十微秒），彼此不共用
+    mutable std::mutex mu;
+    std::string cert_pem, key_pem;
+    CertInfo info;
 
     Impl() {
         mbedtls_entropy_init(&ent);
         mbedtls_ctr_drbg_init(&drbg);
-        mbedtls_x509_crt_init(&crt);
-        mbedtls_pk_init(&key);
     }
     ~Impl() {
-        mbedtls_pk_free(&key);
-        mbedtls_x509_crt_free(&crt);
         mbedtls_ctr_drbg_free(&drbg);
         mbedtls_entropy_free(&ent);
     }
 };
 
 TlsIdentity::~TlsIdentity() = default;
+
+namespace {
+// 从证书的 PEM 文本算出指纹和名字。解一次扔一次，不留共用的对象
+bool cert_facts(const std::string& cert_pem, CertInfo& out) {
+    mbedtls_x509_crt c;
+    mbedtls_x509_crt_init(&c);
+    struct G { mbedtls_x509_crt* p; ~G() { mbedtls_x509_crt_free(p); } } g{&c};
+    if (mbedtls_x509_crt_parse(&c, reinterpret_cast<const unsigned char*>(cert_pem.c_str()), cert_pem.size() + 1) != 0) return false;
+    unsigned char h[32];
+    if (mbedtls_sha256(c.raw.p, c.raw.len, h, 0) != 0) return false;
+    static const char* kHex = "0123456789ABCDEF";
+    std::string fp;
+    for (int i = 0; i < 32; i++) { if (i) fp += ':'; fp += kHex[h[i] >> 4]; fp += kHex[h[i] & 0x0F]; }
+    out.fingerprint = fp;
+    char name[256] = {0};
+    if (mbedtls_x509_dn_gets(name, sizeof name, &c.subject) > 0) out.subject = name;
+    out.expires = "2049-12-31";
+    return true;
+}
+std::string now_text() {
+    const std::time_t tt = std::time(nullptr);
+    char b[32] = {0}; std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &tt);
+#else
+    localtime_r(&tt, &tm);
+#endif
+    std::strftime(b, sizeof b, "%Y-%m-%d %H:%M", &tm);
+    return b;
+}
+}  // namespace
 
 namespace {
 // 真正生成一对「私钥 + 自签证书」，PEM 文本从两个出参返回
@@ -264,24 +300,22 @@ std::unique_ptr<TlsIdentity> TlsIdentity::load_or_create(const std::string& dir,
     const std::filesystem::path cp = std::filesystem::u8path(dir) / kCertFile;
     const std::filesystem::path kp = std::filesystem::u8path(dir) / kKeyFile;
     std::string cert_pem = read_file(cp), key_pem = read_file(kp);
-    bool have = !cert_pem.empty() && !key_pem.empty();
+    CertInfo facts;
+    // 读坏了（拷贝时截断、手动改过）就当没有，下面重新生成一张——总比开不了机强
+    bool have = !cert_pem.empty() && !key_pem.empty() && cert_facts(cert_pem, facts);
     if (have) {
-        // PEM 要以 \0 结尾才算一份完整的文本，长度得算上那个 0
-        if (mbedtls_x509_crt_parse(&im.crt, reinterpret_cast<const unsigned char*>(cert_pem.c_str()), cert_pem.size() + 1) != 0 ||
-            mbedtls_pk_parse_key(&im.key, reinterpret_cast<const unsigned char*>(key_pem.c_str()), key_pem.size() + 1,
-                                 nullptr, 0, mbedtls_ctr_drbg_random, &im.drbg) != 0) {
-            // 读坏了（拷贝时截断、手动改过）就当没有，重新生成一张——总比开不了机强
-            mbedtls_x509_crt_free(&im.crt); mbedtls_x509_crt_init(&im.crt);
-            mbedtls_pk_free(&im.key); mbedtls_pk_init(&im.key);
-            have = false;
-        }
+        mbedtls_pk_context k;
+        mbedtls_pk_init(&k);
+        have = mbedtls_pk_parse_key(&k, reinterpret_cast<const unsigned char*>(key_pem.c_str()), key_pem.size() + 1,
+                                    nullptr, 0, mbedtls_ctr_drbg_random, &im.drbg) == 0;
+        mbedtls_pk_free(&k);
     }
     if (have) {
         std::error_code ec;
-        const auto t = std::filesystem::last_write_time(cp, ec);
+        const auto ft = std::filesystem::last_write_time(cp, ec);
         if (!ec) {
             const auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                t - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+                ft - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
             const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
             char b[32] = {0}; std::tm tm{};
 #ifdef _WIN32
@@ -290,8 +324,10 @@ std::unique_ptr<TlsIdentity> TlsIdentity::load_or_create(const std::string& dir,
             localtime_r(&tt, &tm);
 #endif
             std::strftime(b, sizeof b, "%Y-%m-%d %H:%M", &tm);
-            im.created = b;
+            facts.created = b;
         }
+        std::lock_guard<std::mutex> g(im.mu);
+        im.cert_pem = cert_pem; im.key_pem = key_pem; im.info = facts;
         return self;
     }
     if (!self->regenerate(error)) return nullptr;
@@ -300,87 +336,75 @@ std::unique_ptr<TlsIdentity> TlsIdentity::load_or_create(const std::string& dir,
 
 bool TlsIdentity::regenerate(std::string* error) {
     Impl& im = *p_;
-    std::lock_guard<std::mutex> g(im.mu);
     std::string cert_pem, key_pem;
     if (!make_pair(im.drbg, cert_pem, key_pem, error)) return false;
+    CertInfo facts;
+    if (!cert_facts(cert_pem, facts)) { if (error) *error = "新证书自己读不回来"; return false; }
+    facts.created = now_text();
 
     const std::filesystem::path cp = std::filesystem::u8path(im.dir) / kCertFile;
     const std::filesystem::path kp = std::filesystem::u8path(im.dir) / kKeyFile;
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::u8path(im.dir), ec);
+    // 先存盘再换：存不下就不换，免得重启以后指纹又变回去
     if (!write_file(kp, key_pem, true) || !write_file(cp, cert_pem, false)) {
         if (error) *error = "证书存不进数据目录：" + im.dir;
         return false;
     }
-    // 先换成新的，再把新的存盘失败的情况挡在上面——存不下就不换，免得重启以后指纹又变回去
-    mbedtls_x509_crt_free(&im.crt); mbedtls_x509_crt_init(&im.crt);
-    mbedtls_pk_free(&im.key); mbedtls_pk_init(&im.key);
-    int rc = mbedtls_x509_crt_parse(&im.crt, reinterpret_cast<const unsigned char*>(cert_pem.c_str()), cert_pem.size() + 1);
-    if (rc == 0) rc = mbedtls_pk_parse_key(&im.key, reinterpret_cast<const unsigned char*>(key_pem.c_str()), key_pem.size() + 1,
-                                           nullptr, 0, mbedtls_ctr_drbg_random, &im.drbg);
-    if (rc != 0) { if (error) *error = "新证书自己读不回来：" + mbed_why(rc); return false; }
-
-    const std::time_t tt = std::time(nullptr);
-    char b[32] = {0}; std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &tt);
-#else
-    localtime_r(&tt, &tm);
-#endif
-    std::strftime(b, sizeof b, "%Y-%m-%d %H:%M", &tm);
-    im.created = b;
+    std::lock_guard<std::mutex> g(im.mu);
+    im.cert_pem = cert_pem; im.key_pem = key_pem; im.info = facts;
     return true;
 }
 
 CertInfo TlsIdentity::info() const {
     Impl& im = *p_;
-    std::lock_guard<std::mutex> g(im.mu);
-    CertInfo out;
-    out.created = im.created;
-    if (im.crt.raw.p == nullptr || im.crt.raw.len == 0) return out;
-    unsigned char h[32];
-    if (mbedtls_sha256(im.crt.raw.p, im.crt.raw.len, h, 0) != 0) return out;
-    static const char* kHex = "0123456789ABCDEF";
-    std::string fp;
-    for (int i = 0; i < 32; i++) { if (i) fp += ':'; fp += kHex[h[i] >> 4]; fp += kHex[h[i] & 0x0F]; }
-    out.fingerprint = fp;
-    char name[256] = {0};
-    if (mbedtls_x509_dn_gets(name, sizeof name, &im.crt.subject) > 0) out.subject = name;
-    out.expires = "2049-12-31";
-    return out;
+    std::lock_guard<std::mutex> g(im.mu);      // 只拷一份算好的，不在锁里做运算
+    return im.info;
 }
 
 std::unique_ptr<Stream> TlsIdentity::accept(long long sock) {
     Impl& im = *p_;
+    // 证书和私钥先拷成两段文本（锁只拿这一下，微秒级），后面解析和握手一把锁都不拿。
+    // 握手最长要等 10 秒，期间若还攥着这把锁，设置页问一次指纹就会连着控制核心那把大锁一起卡住，
+    // 炉子十秒不刷输出、不查联锁（用户 2026-11-29 指出来的安全问题）
+    std::string cert_pem, key_pem;
+    {
+        std::lock_guard<std::mutex> g(im.mu);
+        cert_pem = im.cert_pem; key_pem = im.key_pem;
+    }
+    if (cert_pem.empty() || key_pem.empty()) return nullptr;
+
     std::unique_ptr<TlsStream> s(new TlsStream());
     s->sock_ = sock;
     mbedtls_entropy_init(&s->ent_);
     mbedtls_ctr_drbg_init(&s->drbg_);
     mbedtls_ssl_config_init(&s->conf_);
     mbedtls_ssl_init(&s->ssl_);
+    mbedtls_x509_crt_init(&s->crt_);
+    mbedtls_pk_init(&s->key_);
+    s->own_cert_ = true;
 
     static const char kSeed[] = "tec-hmi tls session";
     if (mbedtls_ctr_drbg_seed(&s->drbg_, mbedtls_entropy_func, &s->ent_,
                               reinterpret_cast<const unsigned char*>(kSeed), sizeof kSeed - 1) != 0) return nullptr;
+    // 这一条连接自己的一份证书和私钥：各连接之间不共用，签名时也就不会一起去写
+    // mbedTLS 椭圆曲线内部那张懒加载的表，不用再为此排队
+    if (mbedtls_x509_crt_parse(&s->crt_, reinterpret_cast<const unsigned char*>(cert_pem.c_str()), cert_pem.size() + 1) != 0) return nullptr;
+    if (mbedtls_pk_parse_key(&s->key_, reinterpret_cast<const unsigned char*>(key_pem.c_str()), key_pem.size() + 1,
+                             nullptr, 0, mbedtls_ctr_drbg_random, &s->drbg_) != 0) return nullptr;
     if (mbedtls_ssl_config_defaults(&s->conf_, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT) != 0) return nullptr;
     mbedtls_ssl_conf_rng(&s->conf_, mbedtls_ctr_drbg_random, &s->drbg_);
     mbedtls_ssl_conf_authmode(&s->conf_, MBEDTLS_SSL_VERIFY_NONE);      // 不查对方的证书：PC 不带证书，认的是「设备的指纹」这一个方向
+    if (mbedtls_ssl_conf_own_cert(&s->conf_, &s->crt_, &s->key_) != 0) return nullptr;
+    if (mbedtls_ssl_setup(&s->ssl_, &s->conf_) != 0) return nullptr;
+    mbedtls_ssl_set_bio(&s->ssl_, &s->sock_, sock_send, sock_recv, nullptr);
 
-    // 握手要排队：证书和私钥是各条连接共用的，签名时 mbedTLS 内部会往椭圆曲线的预算表里写东西，
-    // 两条同时握手会一起写。连接本来就只有一两条、一次握手几十毫秒，排队代价可以忽略
-    {
-        std::lock_guard<std::mutex> g(im.mu);
-        if (mbedtls_ssl_conf_own_cert(&s->conf_, &im.crt, &im.key) != 0) return nullptr;
-        if (mbedtls_ssl_setup(&s->ssl_, &s->conf_) != 0) return nullptr;
-        mbedtls_ssl_set_bio(&s->ssl_, &s->sock_, sock_send, sock_recv, nullptr);
-
-        const long long give_up = now_ms() + 10000;     // 握手最多给 10 秒：挂住的连接不能占着线程不放
-        for (;;) {
-            const int rc = mbedtls_ssl_handshake(&s->ssl_);
-            if (rc == 0) break;
-            if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return nullptr;
-            if (now_ms() > give_up) return nullptr;
-        }
+    const long long give_up = now_ms() + 10000;     // 握手最多给 10 秒：挂住的连接不能占着线程不放
+    for (;;) {
+        const int rc = mbedtls_ssl_handshake(&s->ssl_);
+        if (rc == 0) break;
+        if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return nullptr;
+        if (now_ms() > give_up) return nullptr;
     }
     s->ok_ = true;
     return std::unique_ptr<Stream>(s.release());

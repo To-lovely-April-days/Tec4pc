@@ -209,6 +209,40 @@ int main() {
         CHECK(!cli.connect("127.0.0.1", port));
     }
 
+    // 6. 一条卡住的握手不许挡住别人。
+    //    握手最长要等 10 秒（对方发个 0x16 就不说话了）。要是握手期间攥着证书那把锁，
+    //    设置页问一次指纹就会跟着卡住——而那一问是在控制核心的大锁里做的，
+    //    于是节拍线程也停 10 秒：炉子十秒不刷输出、不查联锁（用户 2026-11-29 指出来的安全问题）
+    {
+#ifdef _WIN32
+        WSADATA w; WSAStartup(MAKEWORD(2, 2), &w);
+#endif
+        const sock_t st = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET; a.sin_port = htons(static_cast<unsigned short>(port));
+        inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+        CHECK(::connect(st, reinterpret_cast<sockaddr*>(&a), sizeof a) == 0);
+        const char hello = 0x16;                        // 装成 TLS 的开头，然后就不说话了
+        send(st, &hello, 1, 0);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));    // 让服务端那头真的卡进握手里
+
+        const auto t0 = std::chrono::steady_clock::now();
+        const CertInfo quick = id->info();                              // 改之前：这里要等那条握手超时，十秒
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(quick.fingerprint == second);
+        CHECK(ms < 500);
+        if (ms >= 500) std::printf("  （读一次指纹等了 %.0f ms）\n", ms);
+        // 别的连接也不该被它挡着
+        const auto t1 = std::chrono::steady_clock::now();
+        CHECK(plain_ask(port, "{\"cmd\":\"state\"}").find("\"echo\"") != std::string::npos);
+        CHECK(std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count() < 1.0);
+#ifdef _WIN32
+        closesocket(st);
+#else
+        ::close(st);
+#endif
+    }
+
     srv.stop();
     fs::remove_all(base);
     std::printf(fails ? "测试没过：%d 处\n" : "测试全过\n", fails);

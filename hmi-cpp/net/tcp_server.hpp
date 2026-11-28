@@ -47,6 +47,7 @@ public:
 private:
     void accept_loop();
     void client_loop(long long sock, std::string addr, bool local, size_t slot);
+    static constexpr size_t kMaxClients = 16;     // 同时连着的上限：一条连接一个线程，不封顶会被连垮
     int port_, idle_timeout_s_;
     Handler handler_;
     std::function<std::unique_ptr<Stream>(long long sock)> tls_;

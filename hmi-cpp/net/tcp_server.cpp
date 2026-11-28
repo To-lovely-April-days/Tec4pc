@@ -123,6 +123,9 @@ void TcpServer::accept_loop() {
         std::lock_guard<std::mutex> g(m_);
         size_t slot = slots_.size();
         for (size_t i = 0; i < slots_.size(); i++) if (!slots_[i].used) { if (slots_[i].th.joinable()) slots_[i].th.join(); slot = i; break; }
+        // 同时连着的上限：一条连接一个线程，不封顶的话外面连上几百条就能把线程和句柄耗光，
+        // 控制核心跟着一起倒。正常用最多三四条（本机界面 1 + PC 1、2 台），16 远够
+        if (slot == slots_.size() && slots_.size() >= kMaxClients) { sock_close(static_cast<long long>(c)); continue; }
         if (slot == slots_.size()) slots_.emplace_back();
         Slot& sl = slots_[slot];
         sl.used = true; sl.info = ClientInfo(); sl.info.address = ip; sl.t0 = now_ms(); sl.sock = static_cast<long long>(c);
