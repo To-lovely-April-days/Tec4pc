@@ -199,7 +199,13 @@ void refresh_comm(Ui& u) {
         const std::string id = "cm.c." + std::to_string(k);
         u.show(id, k < static_cast<int>(pcs.size()));
         if (k >= static_cast<int>(pcs.size())) continue;
-        u.set_text(id + ".ip", pcs[k].value("address", ""));
+        // 名字是 PC 自报的（hello 命令）；没自报过就只有地址。顶栏那块牌子只说「有 PC 在控制」，
+        // 是哪一台看这儿（用户 2026-11-29）
+        // 自报过名字就写名字，没报过写地址——这一格设计稿里只有 138 px，两样都写会顶到右边「收发多少条」上。
+        // 正在控制这台机器的那一台标成蓝的（顶栏只说「有 PC 在控制」，是哪台看这儿）
+        const std::string nm = pcs[k].value("name", std::string()), ip = pcs[k].value("address", "");
+        u.set_text_raw(id + ".ip", nm.empty() ? ip : nm);
+        u.set_text_color(id + ".ip", pcs[k].value("control", false) ? 0x00559C : 0x1A2330);
         u.set_text_raw(id + ".io", ui::fmt("收 {0} 条 · 发 {1} 条", {std::to_string(pcs[k].value("rx", 0L)), std::to_string(pcs[k].value("tx", 0L))}));
         u.set_text_raw(id + ".t", ui::fmt("已连 {0}", {hms(pcs[k].value("connected_s", 0.0))}));
     }

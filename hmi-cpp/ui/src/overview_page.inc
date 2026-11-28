@@ -28,7 +28,7 @@ static double plan_minutes(const json& s, double from, bool& guessed) {
 void draw_scheme(lv_obj_t* box, int ci, const json& steps, const json& q) {
     if (!box) return;
     const std::string qs = q.value("state", "idle");
-    const bool on = qs == "running" || qs == "waiting_confirm", done = qs == "done";
+    const bool on = qs == "running" || qs == "waiting_confirm" || qs == "paused", done = qs == "done";
     const int idx = done ? static_cast<int>(steps.size()) : q.value("index", 0);
     char kb[96]; std::snprintf(kb, sizeof kb, "/%s/%d/%.2f/%.0f", qs.c_str(), idx, std::round(q.value("step_progress", 0.0) * 50) / 50, sc_t0[ci]);
     OvPlot& op = ovplots[box];
@@ -158,7 +158,7 @@ void refresh_scheme(Ui& u) {
         const json& c = st["ch"][ci];
         const json& q = c["seq"];
         const std::string qs = q.value("state", "idle"), id = "sc." + std::to_string(n);
-        const bool on = qs == "running" || qs == "waiting_confirm";
+        const bool on = qs == "running" || qs == "waiting_confirm" || qs == "paused";
         // 步骤和任务序列页用的是同一份：序列状态或步数变了才重新向核心要
         SeqView& v = sv[ci];
         const std::string key = qs + "/" + std::to_string(q.value("count", 0));
@@ -174,12 +174,12 @@ void refresh_scheme(Ui& u) {
         if (on || qs == "done") sub += ui::fmt(" · 已走 {0}", {dur_text(q.value("total_elapsed_s", 0.0) / 60.0)});
         u.set_text_raw(id + ".sub", sub);
         // 右上角的状态牌：字有长有短，牌子跟着变宽，右边缘不动
-        const int code = qs == "running" ? 1 : qs == "waiting_confirm" ? 2 : qs == "done" ? 3 : 0;
+        const int code = qs == "running" ? 1 : qs == "waiting_confirm" ? 2 : qs == "done" ? 3 : qs == "paused" ? 4 : 0;
         u.set_text_raw(id + ".badge", code == 1 ? ui::fmt("运行中 · 步骤 {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))})
-                                      : ui::tr(code == 2 ? "等待确认" : code == 3 ? "已完成" : "未启动"));
+                                      : ui::tr(code == 2 ? "等待确认" : code == 3 ? "已完成" : code == 4 ? "已暂停" : "未启动"));
         u.set_text_color(id + ".badge", code == 0 ? 0x4F5B67 : 0xFFFFFF);
         if (lv_obj_t* b = u.box(id + ".badge")) {
-            if (u.changed(id + ".badge", code)) { bg(b, code == 1 ? 0x00559C : code == 2 ? 0xF08C00 : code == 3 ? 0x8792A0 : 0xE9EEF5, 255); }
+            if (u.changed(id + ".badge", code)) { bg(b, code == 1 ? 0x00559C : code == 2 || code == 4 ? 0xF08C00 : code == 3 ? 0x8792A0 : 0xE9EEF5, 255); }
             if (lv_obj_t* lb = u.label(id + ".badge")) {
                 lv_obj_update_layout(lb);
                 static int right[2] = {0, 0};

@@ -62,7 +62,10 @@ public:
     virtual void stop_dose() = 0;
 };
 
-enum class SeqState { Idle, Running, WaitingConfirm, Done, Aborted, Faulted };
+// Paused：操作人按了「暂停」。用户 2026-11-29 定的语义是「连控温一起停」——
+// 暂停时像按了一次停止（切输出、回安全位、停加料），只是序列记着走到哪一步、走了多久；
+// 按「继续」再把这一步接着做下去，暂停的那段时间不计进步骤用时
+enum class SeqState { Idle, Running, WaitingConfirm, Paused, Done, Aborted, Faulted };
 
 struct SeqStatus {
     SeqState state = SeqState::Idle;
@@ -82,6 +85,10 @@ public:
     const std::vector<Step>& steps() const { return steps_; }
     bool start(double t);
     void end(double t);                            // 操作人点「结束序列」：停控温、停加料
+    // 「暂停」：停控温、停加料，时间冻住；「继续」：把这一步没做完的那部分接着做
+    //（结晶接着走剩下的段，加料接着加没加完的量，恒温步原样再下一次目标）
+    bool pause(double t);
+    bool resume(double t);
     void confirm();                                // 暂停确认那一步，操作人点了确认
     void tick(double t);                           // 每个节拍调一次
     SeqStatus status() const { return st_; }
@@ -91,10 +98,14 @@ public:
 
 private:
     void enter(double t);
+    void apply_step(double done_s);                // 把这一步要做的动作发出去；done_s = 这一步已经做掉了多少秒（继续时用）
     ChannelOps& ops_;
     std::vector<Step> steps_;
     SeqStatus st_;
     double t_start_ = 0, step_t0_ = 0, in_band_since_ = -1, start_pv_ = 0;
+    double paused_at_ = 0;                         // 按下暂停的那一刻
+    double grace_until_ = 0;                       // 刚继续那两秒不查「控温是不是被停了」：控温要下一拍才真正起来
+    SeqState before_pause_ = SeqState::Running;    // 暂停前是在跑还是在等人确认
     bool confirmed_ = false, have_start_pv_ = false;
 };
 

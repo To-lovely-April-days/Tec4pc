@@ -6,6 +6,7 @@
 // 命令和应答都是一行一条的 json。命令：{"cmd":"名字", ...参数, "id":可选}；应答：{"ok":true, ...} 或 {"ok":false,"error":"原因"}，带回 id。
 // 命令清单见 core_app.cpp 里 handle() 上面的表。
 #pragma once
+#include <map>
 #include "port_scan.hpp"
 #include "../data/run_recorder.hpp"
 #include "../data/store.hpp"
@@ -31,7 +32,9 @@ public:
     ~CoreApp();
     void tick();
     // remote = true：命令是从 TCP 来的（PC）。设置里关了「允许远程控制」时，远程只能看、不能下会改变设备状态的命令
-    std::string handle(const std::string& line, bool remote);
+    // from = 这一行是谁发来的（PC 的地址）。本机界面不用填。
+    // 记它是为了顶栏那块「PC 控制中 · 谁」的牌子：现场要一眼看出炉子这会儿听谁的（用户 2026-11-29）
+    std::string handle(const std::string& line, bool remote, const std::string& from = std::string());
     double period_s() const { return cfg_[0].inner_period_s; }
     const AppSettings& settings() const { return settings_; }
     size_t gain_rows(int ch = 0) const { return (ch >= 0 && ch < 2) ? table_[ch].rows().size() : 0; }      // 0 = 增益表没装上，内环不出力（主程序开机要喊一声）
@@ -99,6 +102,11 @@ private:
 
     std::string dir_, gain_path_[2];
     AppSettings settings_;
+    // 「这会儿是哪台 PC 在控制」：PC 下过一条会改东西的命令就记一笔，过一分钟没再下就算它撒手了。
+    // 名字优先用 PC 自报的（hello 命令），没自报过就显示它的地址
+    struct PcControl { double t = -1e9; std::string who; };
+    PcControl pc_;
+    std::map<std::string, std::string> pc_names_;      // 地址 → 它自报的名字
     // 开机那一刻的设备参数。设备是开机时连的，之后改设置不会重连，所以「这台连上没有」说的
     // 一直是开机那一套参数的结果。改过以后再拿那个结果当真就会骗人——现场把冷水机启用了，
     // 屏上还写着「未启用」（用户 2026-11-27）。所以留一份底，和现在的一比就知道该说「要重启」

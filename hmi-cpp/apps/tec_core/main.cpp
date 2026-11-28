@@ -162,7 +162,7 @@ int main(int argc, char** argv) {
     else std::printf("独立增益表：通道1（%d 行）· 通道2（%d 行）\n", static_cast<int>(app.gain_rows(0)), static_cast<int>(app.gain_rows(1)));
     std::fflush(stdout);     // 这一行是现场查「怎么不出力」的第一手材料，输出重定向到文件时别卡在缓冲里
     // 本机来的连接（触摸屏自己的界面程序）不算远程
-    tec::TcpServer srv(port > 0 ? port : settings.tcp.port, [&](const std::string& line, bool local) { return app.handle(line, !local); }, settings.tcp.timeout_s);
+    tec::TcpServer srv(port > 0 ? port : settings.tcp.port, [&](const std::string& line, bool local, const std::string& from) { return app.handle(line, !local, from); }, settings.tcp.timeout_s);
     app.offline_reason = offline;
     // 自动检测要一个口一个口地开，核心自己不碰真串口（只有 Windows 有），上面建好了接进去
     app.open_serial = open_serial;

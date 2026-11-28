@@ -81,7 +81,8 @@ static void step_lines(const json& s, std::string& k, std::string& a, std::strin
 bool seq_locked(int ci) const {
     if (!st.is_object() || !st.contains("ch")) return false;
     const std::string qs = st["ch"][ci]["seq"].value("state", "idle");
-    return qs == "running" || qs == "waiting_confirm";
+    // 暂停中也算「这一炉还在进行」：步骤不许改，页脚还是那几个键（用户 2026-11-29 要的暂停 / 继续）
+    return qs == "running" || qs == "waiting_confirm" || qs == "paused";
 }
 void seq_fetch(int ci) {
     const json g = ask({{"cmd", "seq.get"}, {"ch", ci + 1}});
@@ -249,8 +250,21 @@ bool seq_action(const std::string& a) {
         return true;
     }
     if (a == "seq:confirm") { ask({{"cmd", "seq.confirm"}, {"ch", channel}}); poll(); return true; }
+    // 暂停 / 继续是同一个键：照现在的状态决定下哪一条
+    if (a == "seq:pause") {
+        const bool paused = st.is_object() && st.contains("ch") && st["ch"][ci]["seq"].value("state", "idle") == "paused";
+        const json r = ask({{"cmd", paused ? "seq.resume" : "seq.pause"}, {"ch", channel}});
+        v.msg = r.value("ok", false) ? "" : core_text(r, "error", paused ? "继续不了" : "暂停不了");
+        poll();
+        return true;
+    }
     return false;
 }
+
+// 「暂停」圆键里那张图在设计稿里叫什么名字：换成「继续」的三角以后还要换得回来。
+// 用到的时候抄一次，不写死文件名（那种名字跟着设计稿里元素的顺序走，别人加个元素就指错了）。
+// 按页面分开记：通道 1 和通道 2 是两张设计稿，出的图不是同一个文件
+std::map<std::string, std::string> pause_icon_src;
 
 void seq_build_parts(const std::string& page, Ui& u, lv_obj_t* scr) {
     SeqParts& P = seq_parts[page];
@@ -377,7 +391,8 @@ void refresh_seq(Ui& u, const json& c, int ci) {
     SeqParts& P = seq_parts[cur];
     const json& q = c["seq"];
     const std::string qs = q.value("state", "idle");
-    const bool locked = qs == "running" || qs == "waiting_confirm";
+    const bool locked = qs == "running" || qs == "waiting_confirm" || qs == "paused";
+    const bool paused = qs == "paused";
     const std::string key = qs + "/" + std::to_string(q.value("count", 0));
     if (key != v.key) { seq_fetch(ci); v.key = key; }
     const int n = static_cast<int>(v.steps.size());
@@ -440,7 +455,32 @@ void refresh_seq(Ui& u, const json& c, int ci) {
         }
         lv_obj_set_x(chip2, tip.empty() ? lv_obj_get_x(chip) : lv_obj_get_x(chip) + lv_obj_get_width(chip) + 8 * UI_SCALE);
     }
-    struct { const char* id; bool on; } keys[] = {{"seq.stop", locked}, {"seq.start", !locked}, {"seq.confirm", qs == "waiting_confirm"}, {"seq.clear", !locked && n > 0}};
+    // 同一个键两种字：跑着写「暂停」，停着写「继续」。停着的时候「确认继续」那一类的键先收起来，
+    // 免得两个都写着「继续」分不清
+    // 圆键底下那行字，和圆里那个图标，都跟着状态换：跑着是两条杠（暂停），停着是三角（继续）。
+    // 图标单独出在 ui/design/FxIcon.dc.html 上，名字固定；颜色在这儿染成橙的
+    u.set_text("seq.pause.t", paused ? "继续" : "暂停");
+    if (lv_obj_t* b = u.box("seq.pause")) if (lv_obj_get_child_count(b) > 0) {
+        lv_obj_t* cir = lv_obj_get_child(b, 0);
+        lv_obj_t* ic = cir && lv_obj_get_child_count(cir) > 0 ? lv_obj_get_child(cir, 0) : nullptr;
+        if (ic && lv_obj_check_type(ic, &lv_image_class)) {
+            std::string& was = pause_icon_src[cur];
+            if (was.empty() && !paused) if (const void* src = lv_image_get_src(ic)) if (lv_image_src_get_type(src) == LV_IMAGE_SRC_FILE) was = static_cast<const char*>(src);
+            if (u.changed("seq.pause.ic", paused)) {
+                if (paused) {
+                    lv_image_set_src(ic, UI_SCALE == 2 ? "A:assets/img/fx_play_2.png" : "A:assets/img/fx_play_1.png");
+                    lv_obj_set_style_image_recolor(ic, lv_color_hex(0xF08C00), 0);
+                    lv_obj_set_style_image_recolor_opa(ic, 255, 0);
+                } else if (!was.empty()) {
+                    lv_image_set_src(ic, was.c_str());                 // 换回设计稿里那张（两条杠）
+                    lv_obj_set_style_image_recolor_opa(ic, 0, 0);
+                }
+            }
+        }
+    }
+    struct { const char* id; bool on; } keys[] = {{"seq.stop", locked}, {"seq.start", !locked},
+                                                  {"seq.pause", locked}, {"seq.confirm", qs == "waiting_confirm"},
+                                                  {"seq.clear", !locked && n > 0}};
     static int right_edge[2] = {0, 0};
     if (lv_obj_t* stop = u.box("seq.stop")) { int& r = right_edge[cur == "Seq" ? 0 : 1]; if (r == 0) r = lv_obj_get_x(stop) + lv_obj_get_width(stop); int x = r;
         for (auto& k : keys) { u.show(k.id, k.on); if (!k.on) continue; if (lv_obj_t* b = u.box(k.id)) { x -= lv_obj_get_width(b); lv_obj_set_x(b, x); x -= 8 * UI_SCALE; } }

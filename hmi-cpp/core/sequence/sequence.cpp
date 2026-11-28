@@ -33,10 +33,16 @@ void SequenceRunner::end(double) {
 
 void SequenceRunner::confirm() { confirmed_ = true; }
 
-// 进入第 index 步：把这一步要做的动作发出去
+// 进入第 index 步：从头开始做
 void SequenceRunner::enter(double t) {
     step_t0_ = t; in_band_since_ = -1; confirmed_ = false; have_start_pv_ = false;
     st_.step_elapsed_s = 0; st_.step_progress = 0; st_.note.clear();
+    apply_step(0);
+}
+
+// 把这一步要做的动作发出去。done_s = 这一步已经做掉了多少秒：
+// 从头进来是 0；从「暂停」里继续时是暂停前已经走掉的时间，按它把剩下的那部分接着做
+void SequenceRunner::apply_step(double done_s) {
     const Step& s = steps_[st_.index];
     switch (s.kind) {
         case StepKind::Reactor: case StepKind::Jacket:
@@ -47,15 +53,63 @@ void SequenceRunner::enter(double t) {
             if (s.stir_rpm >= 0) ops_.set_stir(s.stir_rpm);
             ops_.start_reflux(s.reflux_delta_k);
             break;
-        case StepKind::Crystal:
+        case StepKind::Crystal: {
             if (s.stir_rpm >= 0) ops_.set_stir(s.stir_rpm);
-            ops_.start_profile(s.profile);
+            // 继续时只把没走完的段下下去：第一段本来就是「从当时的釜温走起」，
+            // 所以截一段剩下的交给它，接得上（从头进来时 done_s = 0，就是原来那条曲线）
+            std::vector<ProfileSegment> left;
+            double acc = 0;
+            for (const ProfileSegment& g : s.profile) {
+                const double sec = g.minutes * 60.0;
+                if (acc + sec <= done_s) { acc += sec; continue; }          // 这一段早走完了
+                ProfileSegment one = g;
+                if (done_s > acc) one.minutes = (acc + sec - done_s) / 60.0;  // 走了一半的那一段：只剩这么点
+                left.push_back(one);
+                acc += sec;
+            }
+            if (!left.empty()) ops_.start_profile(left);
+            else if (!s.profile.empty()) ops_.start_temp(ControlMode::Reactor, Target{s.profile.back().target});   // 曲线早走完了：保持在最后那个温度
             break;
+        }
         case StepKind::Stir: ops_.set_stir(std::max(0.0, s.stir_rpm)); break;
-        case StepKind::Dose: ops_.start_dose(s.dose); break;
+        case StepKind::Dose: {
+            // 继续时只加没加完的那些毫升（按暂停前的进度算）
+            DoseParams d = s.dose;
+            const double left = d.volume_ml * (1.0 - std::min(1.0, std::max(0.0, st_.step_progress)));
+            if (done_s > 0 && d.mode != DoseMode::PhHold) d.volume_ml = left;
+            ops_.start_dose(d);
+            break;
+        }
         case StepKind::Pause: st_.state = SeqState::WaitingConfirm; st_.note = s.message.empty() ? "等待操作人确认" : s.message; break;
         case StepKind::Wait: break;
     }
+}
+
+// 暂停：像按了一次停止（切输出、回安全位、停加料），但记着走到哪一步、走了多久
+bool SequenceRunner::pause(double t) {
+    if (st_.state != SeqState::Running && st_.state != SeqState::WaitingConfirm) return false;
+    before_pause_ = st_.state;
+    paused_at_ = t;
+    ops_.stop_dose();
+    ops_.stop_temp();
+    st_.state = SeqState::Paused;
+    st_.note = "已暂停，控温和加料都停了；点「继续」接着做这一步";
+    return true;
+}
+
+// 继续：暂停的那段时间不算进用时，这一步没做完的部分接着做
+bool SequenceRunner::resume(double t) {
+    if (st_.state != SeqState::Paused) return false;
+    const double gap = t - paused_at_;
+    t_start_ += gap;
+    step_t0_ += gap;
+    in_band_since_ = -1;          // 停过一会儿，「到了并稳住」要重新算
+    have_start_pv_ = false;
+    st_.note.clear();
+    st_.state = before_pause_;
+    grace_until_ = t + 2.0;       // 控温要下一拍才真起来，这两秒别把它当成「控温被停了」
+    apply_step(st_.step_elapsed_s);
+    return true;
 }
 
 void SequenceRunner::tick(double t) {
@@ -66,7 +120,7 @@ void SequenceRunner::tick(double t) {
     bool done = false;
     const bool temp_step = s.kind == StepKind::Reactor || s.kind == StepKind::Jacket || s.kind == StepKind::Reflux || s.kind == StepKind::Crystal;
     // 控温步做到一半控温被停了（安全联锁、通信断）：序列不能假装没事接着往下走
-    if (temp_step && st_.step_elapsed_s > 1.0 && !ops_.temp_running()) {
+    if (temp_step && st_.step_elapsed_s > 1.0 && t >= grace_until_ && !ops_.temp_running()) {
         ops_.stop_dose();
         st_.state = SeqState::Faulted;
         st_.note = "控温被停止，序列中断在第 " + std::to_string(st_.index + 1) + " 步";

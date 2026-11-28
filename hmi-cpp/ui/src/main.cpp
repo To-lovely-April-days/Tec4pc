@@ -605,17 +605,22 @@ struct App {
             const bool tuning = c.value("tuning", false);
             const json& q = c["seq"];
             const std::string qs = q.value("state", "idle"), cmode = c.value("mode", "off");
-            const bool seq_on = qs == "running" || qs == "waiting_confirm";
+            // 暂停中也算「这一炉还在进行」：序列记着走到哪儿，只是控温停着（用户 2026-11-29）
+            const bool seq_on = qs == "running" || qs == "waiting_confirm" || qs == "paused";
             const bool live = run || tuning || seq_on;
             const double duty = c.value("duty", 0.0);
             if (lv_obj_t* d = u.box(k + ".dot")) if (u.changed(k + ".dot", live)) bg(d, live ? 0x00B368 : 0xBFC7CF, 255);
             vessel_state(u, k + ".vessel", k + ".badge", c, n, offline);
             const std::string name = c.contains("run") && c["run"].is_string() ? c["run"].get<std::string>() : "";      // 没在跑序列时核心给的是空值，不是空字符串
             u.set_text(k + ".name", !name.empty() ? name : live ? "手动运行" : "未在运行");
+            // 暂停时这一格照旧显示已走的时间——它是冻住的，本身就说明问题；
+            // 「已暂停」三个字摆这儿会顶到右边那个箭头上（通道 2 那张卡上前面那段更长），
+            // 而且底下那行已经写着「已暂停，控温停着」了
             u.set_text(k + ".r1", seq_on ? hms(q.value("total_elapsed_s", 0.0)) : tuning ? "自整定中" : run ? "控温中" : "待机");
             const char* mname = cmode == "tuning" ? "PID 自整定" : cmode == "reactor" ? "釜内控温 Tr" : cmode == "jacket" ? "夹套控温 Tj" : cmode == "reflux" ? "蒸回流" : cmode == "crystal" ? "结晶" : "未控温";
             u.set_text_raw(k + ".mode", ui::fmt("{0} · {1}", {ui::tr(seq_on ? "程序模式" : "手动模式"), ui::tr(mname)}));
-            u.set_text_raw(k + ".r2", qs == "waiting_confirm" ? ui::tr("等待确认后继续")
+            u.set_text_raw(k + ".r2", qs == "paused" ? ui::tr("已暂停，控温停着")
+                                       : qs == "waiting_confirm" ? ui::tr("等待确认后继续")
                                        : seq_on ? ui::fmt("步骤 {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))})
                                        : (!run && !tuning) ? "" : ui::tr(duty < -1 ? "加热中" : duty > 1 ? "制冷中" : "保温中"));
             // 顶上那条细进度：整个序列走了多少（走完的步数 + 当前这一步走了几成）
@@ -707,6 +712,14 @@ struct App {
         u.show("top.water.dot", true);
         const int wd = offline ? 2 : st.value("valve_open", false) ? 1 : 0;
         if (lv_obj_t* d = u.box("top.water.dot")) if (u.changed("top.water.dot", wd)) bg(d, wd == 2 ? 0xFF5A5F : wd == 1 ? 0x5BF08A : 0x9AAABB, 255);
+        // 顶栏上那块「PC 控制中」：PC 最近一分钟内下过会改东西的命令才出现（用户 2026-11-29 要的）。
+        // 这儿只写「在控制」，不写是哪台——顶栏这一排在英文下本来就挤不下：量过，英文的导航键一宽，
+        // 再塞一个带名字的牌子就压到「用户」那个键上去了。是哪台 PC 在「设置 → 通信设置」的
+        // 「已连上的 PC」那张表里写着，那儿有地方
+        {
+            const json& pc = st["pc"];
+            u.show("top.pc", pc.is_object() && pc.value("control", false));
+        }
         alarm_refresh();
         const int na = st.value("alarms_unacked", 0);
         u.set_text("top.alarms", std::to_string(na));
@@ -722,7 +735,7 @@ struct App {
             const json& t = c["tr"].is_number() ? c["tr"] : c["tj"];
             u.set_text(k + ".temp", t.is_number() && !offline ? f1(t.get<double>()) : "—");       // 设备没连上时核心里的温度是没读过的 0，不能当读数显示
             u.set_text_raw(k + ".state", qs == "running" ? ui::fmt("运行中 · {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))})
-                                          : ui::tr(qs == "waiting_confirm" ? "等待确认" : tuning ? "自整定中" : run ? "控温中" : "待机"));
+                                          : ui::tr(qs == "paused" ? "已暂停" : qs == "waiting_confirm" ? "等待确认" : tuning ? "自整定中" : run ? "控温中" : "待机"));
             if (lv_obj_t* d = u.box(k + ".dot")) if (u.changed(k + ".dot", run || tuning)) bg(d, (run || tuning) ? 0x00B368 : 0xB8C4D0, 255);
         }
         if (tds.open) tune_dlg_refresh();
@@ -737,14 +750,15 @@ struct App {
         const bool tuning = c.value("tuning", false);
         const json& q = c["seq"];
         const std::string qs = q.value("state", "idle"), cmode = c.value("mode", "off");
-        const bool seq_on = qs == "running" || qs == "waiting_confirm";
+        const bool seq_on = qs == "running" || qs == "waiting_confirm" || qs == "paused";
         // 通道标题栏
         u.set_text_raw("head.ch", ui::fmt("通道 {0}", {std::to_string(channel)}));
         u.set_text("head.name", c["run"].is_string() ? c["run"].get<std::string>() : "未在运行");
         const double duty = c.value("duty", 0.0);
         const char* mname = cmode == "tuning" ? "PID 自整定" : cmode == "reactor" ? "釜内控温 Tr" : cmode == "jacket" ? "夹套控温 Tj" : cmode == "reflux" ? "蒸回流" : cmode == "crystal" ? "结晶" : "未控温";
+        // 暂停中控温是停着的，这儿不能写「待机」——那看着像没人管了；要说清是序列被按了暂停
         u.set_text_raw("head.mode", ui::fmt("{0} · {1} · {2}", {ui::tr(seq_on ? "程序控制" : "手动控制"),
-                                               ui::tr((!run && !tuning) ? "待机" : duty < -1 ? "加热中" : duty > 1 ? "制冷中" : "保温中"), ui::tr(mname)}));
+                                               ui::tr(qs == "paused" ? "已暂停" : (!run && !tuning) ? "待机" : duty < -1 ? "加热中" : duty > 1 ? "制冷中" : "保温中"), ui::tr(mname)}));
         u.set_text_raw("head.step", seq_on ? ui::fmt("步骤 {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))}) : ui::tr("无序列"));
         // 「本步剩余」：这一步有确定时长的（等待、蒸回流、结晶曲线、按时长到达）才算得出剩多少；
         // 「到温度为止」「到 pH 为止」这类谁也说不准要多久，就老老实实写已经走了多久

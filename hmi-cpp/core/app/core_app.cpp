@@ -19,7 +19,7 @@ const char* mode_name(ControlMode m) {
     switch (m) { case ControlMode::Reactor: return "reactor"; case ControlMode::Jacket: return "jacket"; case ControlMode::Reflux: return "reflux"; case ControlMode::Crystal: return "crystal"; default: return "off"; }
 }
 const char* seq_state_name(SeqState s) {
-    switch (s) { case SeqState::Running: return "running"; case SeqState::WaitingConfirm: return "waiting_confirm"; case SeqState::Done: return "done"; case SeqState::Aborted: return "aborted"; case SeqState::Faulted: return "faulted"; default: return "idle"; }
+    switch (s) { case SeqState::Running: return "running"; case SeqState::WaitingConfirm: return "waiting_confirm"; case SeqState::Paused: return "paused"; case SeqState::Done: return "done"; case SeqState::Aborted: return "aborted"; case SeqState::Faulted: return "faulted"; default: return "idle"; }
 }
 json opt(const std::optional<double>& v) { return v ? json(*v) : json(nullptr); }
 json num(double v) { return std::isfinite(v) ? json(v) : json(nullptr); }
@@ -49,7 +49,7 @@ Target target_from(const json& j) {
 }
 
 // 只看不改的命令。别的命令都会改变设备或存盘的状态，远程控制关着的时候 PC 不许下
-const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status"};
+const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "hello"};
 
 std::string now_stamp_short() {
     const std::time_t w = std::time(nullptr);
@@ -217,6 +217,8 @@ std::string CoreApp::state_json() {
     json j = {{"ok", true}, {"t", s.t}, {"comm_ok", s.comm_ok}, {"problem", s.problem}, {"valve_open", s.valve_open}, {"chiller_run", s.chiller_run}, {"board_c", s.board_c}};
     j["coolant_c"] = opt(s.coolant_c);      // 冷媒温度 = 冷水机的冷却水温度；没接冷水机是空值
     j["offline"] = offline_reason;      // 不空 = 控温设备没连上，界面要醒目地说出来
+    // 这会儿是不是 PC 在控制（它最近一分钟内下过会改东西的命令）。顶栏要把这件事摆出来
+    j["pc"] = {{"control", s.t - pc_.t < 60.0}, {"who", pc_.who}};
     int unacked = 0;
     for (auto& al : station_->alarms()) unacked += !al.acked;
     j["alarms_unacked"] = unacked;
@@ -260,17 +262,32 @@ std::string CoreApp::state_json() {
 //   trend.get ch [after] [max]（最近 3 小时的读数，2 秒一点，趋势曲线用）
 //   profile.get ch   profile.set ch segments[…]（手动结晶曲线，存盘；temp.profile 不带 segments 就用它）
 //   seq.get ch    seq.load ch steps[…]      seq.start ch [name]          seq.end ch        seq.confirm ch
+//   seq.pause ch  seq.resume ch
 //   recipe.list   recipe.get name           recipe.save name steps[…]    recipe.delete name
 //   alarm.list    alarm.ack [id]            limits.get ch                limits.set ch tr_min tr_max rate_max_k_per_min
 //   settings.get  settings.set {…}（通信参数改了要重启控制核心才生效）
 //   runs.list     runs.export ids[…] interval_s out_dir
 //   gains.get     gains.set rows[{temp,kp,ki,kd,steady_bias,heat_ratio}…]     gains.reload（从盘上重读）。后两条要两个通道都停着才收
-std::string CoreApp::handle(const std::string& line, bool remote) {
+std::string CoreApp::handle(const std::string& line, bool remote, const std::string& from) {
     const json q = json::parse(line, nullptr, false);
     if (q.is_discarded() || !q.is_object()) return fail("不是一条合法的 json 命令").dump();
     const std::string cmd = q.value("cmd", "");
     json r;
     try {
+        // PC 自报家门：之后顶栏那块牌子上写的就是这个名字，没报过就写它的地址
+        if (cmd == "hello") {
+            std::lock_guard<std::mutex> g(m_);
+            if (!from.empty()) pc_names_[from] = q.value("name", std::string());
+            r = {{"ok", true}, {"version", kVersion}};
+            return r.dump();
+        }
+        // PC 下了一条会改东西的命令：记一笔「这会儿是它在控制」。只读的命令不算（PC 一直在读状态）
+        if (remote && !kReadOnly.count(cmd)) {
+            std::lock_guard<std::mutex> g(m_);
+            pc_.t = station_->snapshot().t;
+            auto it = pc_names_.find(from);
+            pc_.who = it != pc_names_.end() && !it->second.empty() ? it->second : from;
+        }
         if (cmd == "state") { std::lock_guard<std::mutex> g(m_); r = json::parse(state_json()); }
         else if (remote && !settings_.tcp.allow_remote_control && !kReadOnly.count(cmd)) r = fail("触摸屏上关了「允许远程控制」，PC 只能看");
         else {
@@ -281,7 +298,9 @@ std::string CoreApp::handle(const std::string& line, bool remote) {
             const std::string who = remote ? "PC" : "触摸屏";
             auto note = [&](const std::string& text) { if (c >= 0 && c < 2 && ch_[c].rec->active()) ch_[c].rec->event(t - ch_[c].rec_t0, "操作", who + "：" + text); };
             const SeqState ss = needs_ch && c >= 0 && c < 2 ? ch_[c].seq->status().state : SeqState::Idle;
-            const bool seq_busy = ss == SeqState::Running || ss == SeqState::WaitingConfirm;
+            // 暂停中也算序列占着这个通道：这时控温是停的，但序列还记着走到哪儿，
+            // 手动再去开控温两边就打架了（点「继续」或者「结束序列」才算交回来）
+            const bool seq_busy = ss == SeqState::Running || ss == SeqState::WaitingConfirm || ss == SeqState::Paused;
             const bool tune_busy = c >= 0 && c < 2 && station_->snapshot().ch[c].tuning;
             r = {{"ok", true}};
             if (needs_ch && (c < 0 || c > 1)) r = fail("通道只能是 1 或 2");
@@ -370,6 +389,9 @@ std::string CoreApp::handle(const std::string& line, bool remote) {
                 else { begin_run(c, q.value("name", std::string("未命名序列")), t); if (!ch_[c].seq->start(t)) r = fail("序列开始不了"); else note("开始序列"); }
             }
             else if (cmd == "seq.end") { note("结束序列"); ch_[c].seq->end(t); }
+            // 暂停 / 继续：停的时候连控温一起停（用户 2026-11-29 定的），时间冻住，这一步没做完的部分等「继续」再接着做
+            else if (cmd == "seq.pause") { if (!ch_[c].seq->pause(t)) r = fail("这个通道的序列没在跑，暂停不了"); else note("暂停序列"); }
+            else if (cmd == "seq.resume") { if (!ch_[c].seq->resume(t)) r = fail("这个通道的序列没有暂停着"); else note("继续序列"); }
             else if (cmd == "seq.confirm") { ch_[c].seq->confirm(); note("确认继续"); }
             else if (cmd == "recipe.list") {
                 r["recipes"] = json::array();
@@ -636,6 +658,14 @@ std::string CoreApp::handle(const std::string& line, bool remote) {
                 r["sim"] = extra.value("sim", false);
                 r["address"] = extra.value("address", std::string());
                 r["clients"] = extra.contains("clients") ? extra["clients"] : json::array();
+                // 把每台 PC 自报的名字（hello）配到它的地址上：顶栏只写「PC 控制中」，
+                // 是哪台在这张表里看（用户 2026-11-29）
+                for (json& cj : r["clients"]) {
+                    auto it = pc_names_.find(cj.value("address", std::string()));
+                    cj["name"] = it != pc_names_.end() ? it->second : std::string();
+                    cj["control"] = station_->snapshot().t - pc_.t < 60.0 && !pc_.who.empty() &&
+                                    (pc_.who == cj.value("address", std::string()) || pc_.who == cj.value("name", std::string()));
+                }
                 r["devices"] = json::array();
                 for (auto& d : settings_.devices) {
                     json one = {{"key", d.key}, {"label", d.label}, {"enabled", d.enabled}, {"port", d.port}, {"usb_id", d.usb_id}, {"usb_name", d.usb_name}, {"baud", d.baud}, {"parity", std::string(1, d.parity)}, {"stop_bits", d.stop_bits}, {"station", d.station}, {"poll_ms", d.poll_ms},

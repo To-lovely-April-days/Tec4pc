@@ -7,6 +7,7 @@
 文件	Files						
 设置	Settings						
 用户	User						
+PC 控制中	PC control						
 冷却水已开	Water on						
 设备控制	Control						
 趋势曲线	Trends						
@@ -355,10 +356,10 @@ Tj 通道 2	Tj channel 2
 添加	Add						
 已开始的序列不可增改	No changes once started						
 序列存在设备本机 · 最多 6 步	On this machine · 6 steps max						
-清除全部步骤	Clear all steps						
+清除步骤	Clear steps						
+暂停	Pause						
 确认继续	Confirm and continue						
 开始序列	Start sequence						
-结束序列…	End sequence…						
 第 6 步做什么？	What does step 6 do?						
 控温	Temperature						
 釜内温度	Reactor temperature						
@@ -454,6 +455,10 @@ Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)
 这个通道正在手动控温，先停止控温再开始序列	This channel is under manual control; stop it before starting a sequence						
 未命名序列	Unnamed sequence						
 序列开始不了	The sequence could not start						
+这个通道的序列没在跑，暂停不了	No sequence running on this channel — nothing to pause						
+暂停序列	Pause the sequence						
+这个通道的序列没有暂停着	This channel's sequence is not paused						
+继续序列	Resume the sequence						
 没有这个配方	No such recipe						
 存不了：名字是空的，或者步骤不对	Cannot save: the name is empty or a step is wrong						
 序列运行中不能改安全限值	Safety limits cannot be changed while a sequence runs						
@@ -525,6 +530,7 @@ Tr 低于下限 {0} ℃（实测 {1} ℃）	Tr below the {0} ℃ limit (measured
 写进料系统出错：	Error writing to the dosing system: 						
 操作人结束了序列	The operator ended the sequence						
 等待操作人确认	Waiting for the operator to acknowledge						
+已暂停，控温和加料都停了；点「继续」接着做这一步	Paused — control and dosing stopped; tap Resume to carry on with this step						
 控温被停止，序列中断在第 	Control was stopped; the sequence broke off at step 						
 序列已完成，温度保持中	Sequence finished; temperature is being held						
 （{0} 按 {1} 开着，这台要 {2}）	({0} opened it at {1}; this one needs {2})						
@@ -672,6 +678,7 @@ Tr 探头	Tr probe
  · 已走 {0}	 · {0} elapsed						
 运行中 · 步骤 {0} / {1}	Running · step {0} / {1}						
 等待确认	Waiting for confirmation						
+已暂停	Paused						
 未启动	Not started						
 正在等数据…	Waiting for data…						
 Tj 通道2	Tj ch 2						
@@ -794,7 +801,6 @@ TEC 制冷	TEC cooling
 保持现状	Keep						
 {0} 段	{0} seg						
 维持 {0}	Hold {0}						
-暂停	Pause						
 等人确认	Wait confirm						
 目标 Tj	Target Tj						
 到达用时	Time to target						
@@ -807,6 +813,8 @@ TEC 制冷	TEC cooling
 给新序列起个名字	Name the new sequence						
 序列 %m-%d %H:%M	Sequence %m-%d %H:%M						
 开始不了	Could not start						
+继续不了	Could not resume						
+暂停不了	Could not pause						
 这一步已走 {0}	{0} into this step						
 温度到了目标附近并且稳住，这一步才算完；搅拌写「不变」就是沿用上一步的转速	The step ends once the temperature is at target and steady; stirring Keep carries over the previous speed						
 夹套一直比釜内高这么多度，让它自己找到沸点；走满时长这一步结束	Holds the jacket this many K above the reactor so it finds the boiling point; the step ends when the time is up						
@@ -821,6 +829,7 @@ pH 电极测、调节泵加，把 pH 维持在目标附近；走满维持时长�
 {0} / 6 步	{0} / 6 steps						
 　·　预计约 {0}	 · ~{0}						
 　·　已走 {0}	 · {0} elapsed						
+继续	Resume						
 连不上控制核心：这块屏现在看到的不是实时的	Control core offline: readings shown are not live						
 两个通道都待机，没有在跑的炉子	Both channels idle; no active reaction						
 两个通道都在控温 —— 退出后这块屏上看不到了，炉子照常控	Both channels controlling — screen closes, reactors keep running						
@@ -877,6 +886,7 @@ PID 自整定	PID Auto-tune
 夹套控温 Tj	Jacket control Tj						
 程序模式	Program mode						
 手动模式	Manual mode						
+已暂停，控温停着	Paused — control stopped						
 等待确认后继续	Acknowledge to continue						
 步骤 {0} / {1}	Step {0} / {1}						
 加热中	Heating						
@@ -909,6 +919,10 @@ PID 自整定	PID Auto-tune
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# PC 控制中 · 实验室电脑	PC: lab computer						
+# PC 控制中 · {0}	PC: {0}						
+# 清除全部步骤	Clear all steps						
+# 结束序列…	End sequence…						
 # 已							
 # 增益表一行都没读到：内环没有 PID 参数，出力会一直是 0。开控制核心时 --gains 指的那个文件在不在？	No gain table loaded: no PID gains, so output stays 0. Check the --gains path						
 # 有通道正在控温或跑序列，停下来才能退出	A channel is controlling or running a sequence; stop it before quitting						
@@ -1447,7 +1461,6 @@ PID 自整定	PID Auto-tune
 # 人员							
 # 开始							
 # 结束							
-# 继续							
 # 确认							
 # 检查							
 # 观察							

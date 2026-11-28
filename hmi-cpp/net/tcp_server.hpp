@@ -18,8 +18,9 @@ struct ClientInfo { std::string address; double connected_s = 0; long rx = 0, tx
 
 class TcpServer {
 public:
-    // handler(一行命令, 客户端是不是本机) → 一行应答。会在各客户端自己的线程里被调，handler 要自己保证线程安全
-    using Handler = std::function<std::string(const std::string& line, bool local)>;
+    // handler(一行命令, 客户端是不是本机, 它的地址) → 一行应答。会在各客户端自己的线程里被调，handler 要自己保证线程安全。
+    // 地址是给「谁在控制这台机器」用的：顶栏要显示是哪台 PC 下的命令（用户 2026-11-29）
+    using Handler = std::function<std::string(const std::string& line, bool local, const std::string& address)>;
     TcpServer(int port, Handler h, int idle_timeout_s = 10);
     ~TcpServer();
     bool start(std::string* error = nullptr);     // 开始监听。端口被占用等返回 false

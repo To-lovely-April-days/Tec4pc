@@ -92,6 +92,56 @@ int main() {
     o3.ramp = true; for (int i = 101; i <= 170; i++) q4.tick(i * 0.5);
     CHECK(q4.status().index == 1);
 
+    // ── 暂停 / 继续（用户 2026-11-29 要的「必须」）──
+    // 语义是「连控温一起停」：暂停等于按了一次停止，但序列记着走到哪一步、走了多久；
+    // 继续时这一步没做完的那部分接着做，暂停的那段时间不计进用时
+    {
+        FakeOps o5; SequenceRunner q5(o5);
+        std::vector<Step> st2(2);
+        st2[0].kind = StepKind::Wait; st2[0].minutes = 10;            // 600 s
+        st2[1].kind = StepKind::Stir; st2[1].stir_rpm = 100;
+        q5.load(st2); q5.start(0);
+        for (int i = 1; i <= 200; i++) q5.tick(i * 0.5);              // 走掉 100 s
+        CHECK(std::fabs(q5.status().step_elapsed_s - 100.0) < 1.0);
+
+        CHECK(q5.pause(100.0));
+        CHECK(!q5.pause(100.0));                                      // 已经停着了，再按一次不算数
+        CHECK(q5.status().state == SeqState::Paused);
+        CHECK(o5.log.find("dosestop;stop;") != std::string::npos);    // 停的时候加料和控温都停了
+        for (int i = 1; i <= 600; i++) q5.tick(100.0 + i * 0.5);      // 暂停里空转 300 s
+        CHECK(std::fabs(q5.status().step_elapsed_s - 100.0) < 1.0);   // 这 300 s 一秒都不算
+        CHECK(q5.status().index == 0);
+
+        CHECK(q5.resume(400.0));
+        CHECK(!q5.resume(400.0));
+        CHECK(q5.status().state == SeqState::Running);
+        for (int i = 1; i <= 1200; i++) q5.tick(400.0 + i * 0.5);     // 再走 600 s：这一步总共 700 s > 600 s，该进下一步了
+        CHECK(q5.status().index == 1);
+    }
+    // 结晶步暂停再继续：只把没走完的段下下去（第一段本来就从当时的釜温走起，接得上）
+    {
+        FakeOps o6; SequenceRunner q6(o6);
+        std::vector<Step> st3(1);
+        st3[0].kind = StepKind::Crystal; st3[0].profile = {{45, 10}, {30, 10}, {20, 10}};   // 三段，各 10 min
+        q6.load(st3); q6.start(0);
+        CHECK(o6.log.find("profile3;") != std::string::npos);
+        for (int i = 1; i <= 2400; i++) q6.tick(i * 0.5);             // 走掉 1200 s = 头两段
+        o6.log.clear();
+        CHECK(q6.pause(1200.0));
+        CHECK(q6.resume(1300.0));
+        CHECK(o6.log.find("profile1;") != std::string::npos);         // 只剩最后一段
+    }
+    // 加料步暂停再继续：只加没加完的那些毫升
+    {
+        FakeOps o7; SequenceRunner q7(o7);
+        std::vector<Step> st4(1);
+        st4[0].kind = StepKind::Dose; st4[0].dose.pump = 1; st4[0].dose.volume_ml = 20; st4[0].dose.mode = DoseMode::Rate;
+        q7.load(st4); q7.start(0);
+        o7.dosed = 0.25; q7.tick(1.0);                                 // 加了四分之一
+        CHECK(q7.pause(1.0) && q7.resume(2.0));
+        CHECK(q7.status().state == SeqState::Running);
+    }
+
     std::printf(fails ? "\n%d 项失败\n" : "任务序列：全部通过\n", fails);
     return fails ? 1 : 0;
 }

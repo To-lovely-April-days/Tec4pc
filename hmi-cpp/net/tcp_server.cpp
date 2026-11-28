@@ -120,7 +120,7 @@ void TcpServer::accept_loop() {
     }
 }
 
-void TcpServer::client_loop(long long sock, std::string, bool local, size_t slot) {
+void TcpServer::client_loop(long long sock, std::string addr, bool local, size_t slot) {
     std::string buf;
     char tmp[4096];
     long long last_rx = now_ms();
@@ -144,7 +144,7 @@ void TcpServer::client_loop(long long sock, std::string, bool local, size_t slot
             buf.erase(0, pos + 1);
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
-            const std::string reply = handler_(line, local) + "\n";
+            const std::string reply = handler_(line, local, addr) + "\n";
             ok = send_all(sock, reply);
             std::lock_guard<std::mutex> g(m_);
             slots_[slot].info.rx++; slots_[slot].info.tx++;

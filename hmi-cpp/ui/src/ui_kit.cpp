@@ -352,9 +352,17 @@ static void hug_button(lv_obj_t* p, lv_obj_t* l, char anchor, int ax, int design
     const int32_t pw = lv_obj_get_style_width(p, 0), pxx = lv_obj_get_style_x(p, 0);
     if (pw <= 0 || pw > 4000) return;                       // 宽度不是量好的数（LV_SIZE_CONTENT 之类）：不碰
     const int pad = 24 * UI_SCALE;                          // 设计稿里字离按钮边最多这么远，再远就不是「包住字」了
-    const int extra = now_w - design_w;
+    int extra = now_w - design_w;
     if (anchor == 'l') {
-        if (pw - (ax + design_w) > pad || ax > pad * 3) return;
+        if (ax > pad * 3) return;                   // 字离按钮左边太远：这不是「按钮包着一句话」，别碰
+        // 右边原来留多宽，长出来以后还留多宽；按这个算这个按钮得宽多少。
+        // 不是「字长多少按钮就长多少」——有的按钮右边本来就留得多一点，
+        // 那种按钮字稍微长一点还装得下，不用动它（现场 2026-11-29：英文「End sequence」
+        // 顶出顶栏那个红键 15 px，就是因为原来只认「字几乎填满按钮」的那种）
+        const int keep = pw - (ax + design_w);      // 设计稿里右边留的空当
+        const int need = ax + now_w + (keep > 0 ? keep : 0);
+        if (need <= pw) return;
+        extra = need - pw;
         // 这个按钮在它那一行里是不是贴着右端的
         lv_obj_t* row = lv_obj_get_parent(p);
         const int32_t rw = row ? lv_obj_get_style_width(row, 0) : 0;

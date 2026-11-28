@@ -71,7 +71,10 @@ DEFAULT_FILL = '180.0'
 #     抽到它名下的长句是同文件里别的变量带进来的
 NOISY = {'seq.chip', 'ex.chip', 'cv.seg', 'pg.info', 'det.badge', 'ctl.temp.status.sub',
          'ctl.target', 'ctl.target.u', 'ctl.target.l', 'ctl.run.t1', 'sf.chip', 'cv.desc',
-         'f.arr', 'f.arr.u', 'f.arr.l', 'f.stir', 'f.target.l', 'det.title'}
+         'f.arr', 'f.arr.u', 'f.arr.l', 'f.stir', 'f.target.l', 'det.title',
+#   · head.mode —— 通道标题栏那一行是三个固定词拼的（手动/程序 · 在干什么 · 控温方式），
+#     核心的话进不去；它名下那些句子是同一行表达式里别的变量带进来的
+         'head.mode'}
 # 不是 set_text("位置名", "整句") 这么写的，抽不着，手工补上
 EXTRA = {
     # 设备连不上时状态行上那一句：核心当作 offline 交过来（apps/tec_core/main.cpp）

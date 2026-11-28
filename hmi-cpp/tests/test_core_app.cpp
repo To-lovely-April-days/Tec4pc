@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
     auto run = [&](double seconds) { for (int i = 0; i < seconds * 2; i++) { app.tick(); sim.advance(0.5); } };
     auto local = [&](const json& q) { return json::parse(app.handle(q.dump(), false)); };
 
-    TcpServer srv(0, [&](const std::string& line, bool) { return app.handle(line, true); });      // 测试里把 TCP 来的都当远程（PC）
+    TcpServer srv(0, [&](const std::string& line, bool, const std::string&) { return app.handle(line, true); });      // 测试里把 TCP 来的都当远程（PC）
     std::string err;
     CHECK(srv.start(&err));
     // 连不上的地址要按时放弃，不能傻等：界面嵌在 PC 工作站里跑的时候，这一等就是整个工作站卡住。
