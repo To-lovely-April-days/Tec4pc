@@ -20,9 +20,9 @@
    下载：https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0
 
 
-二、下载两个第三方库，放进 hmi-cpp\third_party
+二、下载三个第三方库，放进 hmi-cpp\third_party
 ------------------------------------------------
-这两个库不在仓库里，要自己下载一次。放的位置和文件夹名字必须和下面一样。
+这三个库不在仓库里，要自己下载一次。放的位置和文件夹名字必须和下面一样。
 
 1. LVGL 9.2.2（画界面用的库，MIT 许可）
    下载：https://github.com/lvgl/lvgl/archive/refs/tags/v9.2.2.zip
@@ -36,10 +36,21 @@
    放成这样：
        hmi-cpp\third_party\nlohmann\json.hpp
 
+3. Mbed TLS 3.6.8（加密用的，Apache-2.0 许可）
+   下载：https://github.com/Mbed-TLS/mbedtls/releases/download/mbedtls-3.6.8/mbedtls-3.6.8.tar.bz2
+   这是 .tar.bz2，Windows 自带的解压打不开，用 7-Zip 解两次（先解出 .tar，再解里面的文件夹）。
+   解出来的文件夹里只要 include、library、3rdparty 这三个目录和 LICENSE 一个文件，放成这样：
+       hmi-cpp\third_party\mbedtls-3.6.8\include\mbedtls\ssl.h
+       hmi-cpp\third_party\mbedtls-3.6.8\library\ssl_tls.c
+   （其余的 programs、tests、docs 用不到，删掉能省 20 多 MB）
+   注意要下 release 页面上的这个包，不要下 GitHub 的「Source code (zip)」：
+   那个里头缺几个生成出来的文件，编不过。
+
 字体、图标图片、页面代码都已经在仓库里（ui\assets、ui\gen），不用另外准备。
 
 如果没放 LVGL，CMake 会提示「没找到 third_party/lvgl-9.2.2」，这时只编出
-tec_core.exe，没有界面程序。
+tec_core.exe，没有界面程序。没放 Mbed TLS 的话 CMake 直接报错停下——
+对外通信要用它加密，少了它编出来的程序不能用。
 
 
 三、编译

@@ -49,6 +49,7 @@
 |---|---|---|---|
 | LVGL | 9.2.2 | MIT | `third_party/lvgl-9.2.2`（官方 tag 的源码包，删了 docs / demos / examples / tests） |
 | nlohmann/json | 3.11.3 | MIT | `third_party/nlohmann/json.hpp`（官方发行的单个头文件） |
+| Mbed TLS | 3.6.8 | Apache-2.0 | `third_party/mbedtls-3.6.8`（官方 release 包里的 `include/`、`library/`、`3rdparty/`、`LICENSE`，其余没要）。PC 过来的连接用它加密、设备的自签证书也是它生成的 |
 | CMake | 3.30.5 | BSD | 只是构建工具 |
 
 ## 编译和测试
@@ -68,6 +69,11 @@ ctest --test-dir build --output-on-failure
 ```
 
 然后用任何能连 TCP 的工具连 5020 端口，发一行 `{"cmd":"state"}`。命令清单在 `core/app/core_app.cpp` 里 `handle()` 上面。
+
+这个口同时收明文和加密（TLS）两种连接：连进来第一个字节是 `0x16` 就按 TLS 握手，否则按明文。
+设备开机时在数据目录里生成一张自签证书（`device-cert.pem` / `device-key.pem`，椭圆曲线 P-256），
+PC 认的是它的指纹——这台设备没有账号密码，指纹就是「证明我是这台」的唯一凭据。
+指纹在「设置 → 通信设置 → 设备证书」里看，和 `openssl s_client -connect 地址:5020 | openssl x509 -noout -fingerprint -sha256` 算出来的是同一串。
 
 ## 还没做、没验证过的
 
@@ -89,7 +95,10 @@ ctest --test-dir build --output-on-failure
 同一份代码另编一个动态库 `tec_hmi_core`（CMake 目标，按 2 倍画），工作站把它装进自己的窗口，
 每帧要一张画好的画面贴上去，把鼠标动作当手指喂回来。所以 PC 上和触摸屏上长得一模一样，改设计稿两边一起变。
 
-- 库的接口在 `ui/src/main.cpp` 末尾（`TEC_HMI_LIB` 那一段）：起界面、走一帧、取画面、报鼠标、换一台机器、跳页。
+- 库的接口在 `ui/src/main.cpp` 末尾（`TEC_HMI_LIB` 那一段）：起界面、走一帧、取画面、报鼠标、换一台机器、跳页、交代认过的证书指纹。
+- 这条线连的是远处的触摸屏，所以**也走加密**：地址不是 127.0.0.1 时自动 TLS。
+  工作站用 `tec_hmi_set_fingerprint` 把设备参数里认过的那串指纹交代进来，对不上就不连；
+  还没认过时用 `tec_hmi_fingerprint` 把看到的那串取走给人核对。
 - 工作站那头是 `applatest/app/src/Tec.App/Controls/NativePanelView.cs` 和 `Views/PanelWindow.axaml`。
 - 库和它的 `assets` 放在工作站程序旁边的 `hmi` 文件夹；开发时用环境变量 `TEC_HMI_DIR` 指到别处。
 - **整个进程只有一套界面**（LVGL 是全局的），所以同时只能看一台机器；点另一台是把连接转过去，不是再开一扇窗。

@@ -36,6 +36,8 @@ public static class NativePanel
     [DllImport(Lib)] private static extern void tec_hmi_connect([MarshalAs(UnmanagedType.LPUTF8Str)] string host, int port, int channel);
     [DllImport(Lib)] private static extern void tec_hmi_show([MarshalAs(UnmanagedType.LPUTF8Str)] string page, int channel);
     [DllImport(Lib)] private static extern IntPtr tec_hmi_last_error();
+    // 认过的设备指纹：面板这条线也走网线连触摸屏，和驱动那条线认同一串（用户 2026-11-29）
+    [DllImport(Lib)] private static extern void tec_hmi_set_fingerprint([MarshalAs(UnmanagedType.LPUTF8Str)] string fingerprint);
 
     private static string LastError()
     {
@@ -75,14 +77,14 @@ public static class NativePanel
     public static string Problem { get; private set; } = "";
 
     /// <summary>现在连的是哪台机器，用来判断要不要换过去。</summary>
-    private static (string Host, int Port, int Channel) _at = ("", 0, 0);
+    private static (string Host, int Port, int Channel, string Fingerprint) _at = ("", 0, 0, "");
 
     /// <summary>
     /// 让面板连上这台机器。第一次调会把库起起来，之后再调只是换一台看——
     /// 整个程序里只有一套界面（那边 LVGL 是全局的），所以同时只能看一台机器。
     /// 回空串是好的，否则是起不来的原因。
     /// </summary>
-    public static string Attach(string host, int port, int channel)
+    public static string Attach(string host, int port, int channel, string fingerprint = "")
     {
         if (!_resolverSet)
         {
@@ -114,12 +116,15 @@ public static class NativePanel
                 return Problem = $"面板起不来（错误码 {rc}）：{(why.Length > 0 ? why : Dir)}";
             }
                 _started = true;
+                // 指纹要在连之前交代：库里是「换了指纹就把连接断掉重连」，所以先设再连
+                tec_hmi_set_fingerprint(fingerprint ?? "");
             }
-            else if (_at != (host, port, channel))
+            else if (_at != (host, port, channel, fingerprint))
             {
+                tec_hmi_set_fingerprint(fingerprint ?? "");
                 tec_hmi_connect(host, port, channel);
             }
-            _at = (host, port, channel);
+            _at = (host, port, channel, fingerprint);
             return Problem = "";
         }
         catch (DllNotFoundException)

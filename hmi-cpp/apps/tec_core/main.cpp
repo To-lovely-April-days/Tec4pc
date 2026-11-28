@@ -12,6 +12,7 @@
 #include "../../core/sim/sim_ports.hpp"
 #include "../../core/util/utf8_file.hpp"
 #include "../../net/tcp_server.hpp"
+#include "../../net/tls.hpp"
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -177,9 +178,32 @@ int main(int argc, char** argv) {
     app.on_exit = []() { g_quit = true; };
     // 「自动检测 → 应用」改完串口要重启才生效：核心自己来，不用人去关窗口再敲一遍命令（用户 2026-11-27）
     app.on_restart = []() { g_restart = true; g_quit = true; };
+    // 设备的身份证：数据目录里那张自签证书。第一次开机自动生成，以后一直用它。
+    // PC 连上来对的就是它的指纹——这台设备没有账号密码，指纹就是「证明我是我」的唯一凭据（用户 2026-11-29）。
+    // 生成不出来（目录写不了之类）不拦着开机：照常跑，只是对外那个口只能走明文，界面上会说明
+    std::string cert_err;
+    std::unique_ptr<tec::TlsIdentity> id = tec::TlsIdentity::load_or_create(data, &cert_err);
+    if (id) {
+        srv.set_tls([&id](long long sock) { return id->accept(sock); });
+        std::printf("设备证书指纹：%s\n", id->info().fingerprint.c_str());
+    } else {
+        std::printf("设备证书用不了（%s）：PC 过来的连接只能走明文\n", cert_err.c_str());
+    }
+    std::fflush(stdout);
+    // 「重新生成证书」：换一张新的，再把连着的全断开——各台 PC 下次连上来会看到新指纹，要重新认一次
+    app.regen_cert = [&id, &srv](std::string* error) -> std::string {
+        if (!id) { if (error) *error = "这台机器上没有证书可换"; return std::string(); }
+        if (!id->regenerate(error)) return std::string();
+        srv.drop_clients();
+        return id->info().fingerprint;
+    };
     app.comm_info = [&]() {
         nlohmann::json j = {{"sim", sim}, {"address", tec::local_ip()}, {"clients", nlohmann::json::array()}, {"status", nlohmann::json::array()}};
-        for (auto& c : srv.clients()) j["clients"].push_back({{"address", c.address}, {"connected_s", c.connected_s}, {"rx", c.rx}, {"tx", c.tx}});
+        if (id) {
+            const tec::CertInfo ci = id->info();
+            j["cert"] = {{"fingerprint", ci.fingerprint}, {"subject", ci.subject}, {"created", ci.created}, {"expires", ci.expires}};
+        }
+        for (auto& c : srv.clients()) j["clients"].push_back({{"address", c.address}, {"connected_s", c.connected_s}, {"rx", c.rx}, {"tx", c.tx}, {"secure", c.secure}});
         if (real) for (auto& s : real->status()) j["status"].push_back({{"key", s.key}, {"ok", s.ok}, {"problem", s.problem.filled()},
                                                               {"problem_t", s.problem.t}, {"problem_args", s.problem.args}});
         return j.dump();

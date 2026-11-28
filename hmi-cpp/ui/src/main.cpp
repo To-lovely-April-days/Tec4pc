@@ -4,6 +4,7 @@
 //   --lint：同一时刻把这一页的排版量一遍（字有没有被裁、有没有压到别的字或控件），见 ui/src/lint.inc
 //   --fit 表：提示句和报警句平时屏上没有，出图量不到——把表里每一句摆进它该去的位置量一遍
 #include "../../net/tcp_server.hpp"
+#include "../../net/tls.hpp"
 #include "../../third_party/nlohmann/json.hpp"
 #include "ui_kit.hpp"
 
@@ -169,6 +170,10 @@ struct App {
     tec::TcpClient link;
     std::string host = "127.0.0.1";
     int port = 5020;
+    // 连远处的触摸屏时这条线也要加密（界面嵌在 PC 工作站里跑的时候）。
+    // cert_pin 是工作站传进来的「认过的指纹」，空的话第一次连什么指纹都收、只把看到的记下来；
+    // 填了就每次核对，对不上不连——有人冒充那台设备时拦下来的就是这里（用户 2026-11-29）
+    std::string cert_pin, cert_seen;
     bool connected = false;
     json st;                                   // 最近一次的整机状态
     struct Page { lv_obj_t* scr = nullptr; std::unique_ptr<Ui> ui; };
@@ -317,7 +322,18 @@ struct App {
     json ask(const json& q) {
         // 不等的连接：机器关着 / 地址填错时，这里立刻回来，界面照常刷新——
         // 界面嵌在 PC 工作站里跑，在这儿等就是整个工作站一卡一卡（用户 2026-11-24 踩到的那种卡）
-        if (!connected) connected = link.connect_async(host, port);
+        if (!connected) {
+            // 本机连本机（触摸屏自己的界面）走明文：同一台机器上，加密没有意义，还白费一次握手
+            const bool local = host == "127.0.0.1" || host == "localhost" || host == "::1";
+            link.set_tls(local ? std::function<std::unique_ptr<tec::Stream>(long long)>()
+                               : [this](long long sock) {
+                                     std::string fp, why;
+                                     auto io = tec::tls_connect(sock, cert_pin, &fp, &why);
+                                     if (!fp.empty()) cert_seen = fp;
+                                     return io;
+                                 });
+            connected = link.connect_async(host, port);
+        }
         // 还在连：直接回「连不上」就走，**不能在这儿 close**——那会把正在进行的连接掐掉，于是永远连不上（踩过）
         if (!connected) return json{{"ok", false}, {"error", "连不上控制核心"}};
         std::string r;
@@ -959,6 +975,25 @@ TEC_API void tec_hmi_connect(const char* host, int port, int channel) {
     e.last_poll = {};                        // 马上问一次新机器的状态
 }
 
+/// 记下「认过的设备指纹」。工作站在 tec_hmi_init / tec_hmi_connect 之前调一次：
+/// 以后这条线每次连上都核对一遍，对不上就不连（设备那串在触摸屏「设置 → 通信设置 → 设备证书」里）。
+/// 不调、或者传空串 = 还没认过：照连，连上以后用 tec_hmi_fingerprint 把看到的那串取走给人核对
+TEC_API void tec_hmi_set_fingerprint(const char* fingerprint) {
+    Embed& e = em();
+    if (!e.ready) return;
+    e.app->cert_pin = fingerprint ? fingerprint : "";
+    e.app->link.close();
+    e.app->connected = false;
+}
+
+/// 最近一次连上时，触摸屏那张证书的指纹。还没连上过、或者走的是明文，回空串
+TEC_API const char* tec_hmi_fingerprint(void) {
+    Embed& e = em();
+    static std::string out;
+    out = e.ready ? e.app->cert_seen : std::string();
+    return out.c_str();
+}
+
 TEC_API void tec_hmi_shutdown(void) {
     Embed& e = em();
     if (!e.ready) return;
@@ -1021,6 +1056,7 @@ int main(int argc, char** argv) {
         else if (a == "--shot" && i + 1 < argc) shot = argv[++i];
         else if (a == "--after" && i + 1 < argc) after = std::atof(argv[++i]);
         else if (a == "--channel" && i + 1 < argc) app.channel = std::atoi(argv[++i]);
+        else if (a == "--fingerprint" && i + 1 < argc) app.cert_pin = argv[++i];   // 认过的那串指纹（自查用；工作站走 tec_hmi_set_fingerprint）
         else if (a == "--do" && i + 1 < argc) todo.push_back(argv[++i]);
         else if (a == "--tapfast") tap_fast = true;      // 点一下就松：验「按下还没被看见就抬起了，这一下不许丢」
         else if (a == "--tap" && i + 1 < argc) { int x = 0, y = 0; if (std::sscanf(argv[++i], "%d,%d", &x, &y) == 2) taps.push_back({x, y}); }

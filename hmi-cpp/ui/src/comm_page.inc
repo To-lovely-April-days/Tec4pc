@@ -14,6 +14,27 @@ struct CommView {
 };
 CommView cmv;
 Page commdlg;
+// ── 设备证书弹窗（用户 2026-11-29 定的「必须」之一）──
+// 这台炉子和 PC 之间没有账号密码：PC 认的是这张自签证书的指纹。所以指纹要摆在人眼前，
+// 让人拿它和 PC 上显示的那串对一眼。「重新生成」要点两下——换完所有认过的 PC 都得重新认一次
+Page certdlg;
+bool cert_confirm = false;          // 「重新生成」已经点过一下，正等第二下
+std::string cert_msg;               // 换完 / 没换成要说的那句（空 = 说原来那句提醒）
+bool cert_ok = false;               // 上面那句是「成了」还是「没成」
+
+// 核心给的指纹（comm.status 里带回来的那一份）。没有证书时是空串
+std::string cert_fp() const {
+    // 这里只能用 find：核心还是老版本（答案里没有 cert 这一项）时，const 的 json 用 [] 取不存在的键会直接断言死掉
+    if (!cmv.info.is_object()) return std::string();
+    const auto it = cmv.info.find("cert");
+    if (it == cmv.info.end() || !it->is_object()) return std::string();
+    return it->value("fingerprint", std::string());
+}
+// 通信设置页上那一行只放得下缩写：头四组 … 尾四组
+static std::string cert_short(const std::string& fp) {
+    if (fp.size() < 24) return fp.empty() ? ui::tr("没有证书") : fp;
+    return fp.substr(0, 11) + " … " + fp.substr(fp.size() - 11);
+}
 struct CommEdit { json dev; bool open = false; } ced_dev;          // 弹窗里正在改的那台（草稿）
 
 void comm_fetch(bool force) {
@@ -57,10 +78,68 @@ void comm_dlg_show() {
     }
 }
 
+// 设备证书弹窗：把整串指纹摆出来给人和 PC 上的那串对
+void cert_dlg_show() {
+    if (!certdlg.scr) {
+        certdlg.scr = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(certdlg.scr);
+        lv_obj_set_size(certdlg.scr, W, H);
+        lv_obj_add_flag(certdlg.scr, LV_OBJ_FLAG_CLICKABLE);      // 点框外面不关：这是要人看清楚的东西
+        certdlg.ui = std::make_unique<Ui>();
+        certdlg.ui->on_action = [this](const std::string& x) { action(x); };
+        for (const PageDef& d : kPages) if (std::string(d.name) == "CertDlg") { d.build(certdlg.scr, *certdlg.ui); lv_obj_update_layout(certdlg.scr); }
+    }
+    if (!certdlg.ui) return;
+    Ui& u = *certdlg.ui;
+    const std::string fp = cert_fp();
+    // 一行 16 组（16×3−1 = 47 个字符），第 47 位上那个冒号不要，第二行从 48 起
+    u.set_text_raw("ct.fp1", fp.size() >= 47 ? fp.substr(0, 47) : fp);
+    u.set_text_raw("ct.fp2", fp.size() >= 48 ? fp.substr(48) : std::string());
+    const auto cit = cmv.info.is_object() ? cmv.info.find("cert") : cmv.info.end();
+    const std::string made = (cit != cmv.info.end() && cit->is_object()) ? cit->value("created", std::string()) : std::string();
+    u.set_text_raw("ct.meta", fp.empty() ? ui::tr("这台机器上没有证书：对外只能走明文")
+                            : made.empty() ? ui::tr("椭圆曲线 P-256 · 设备自己签的")
+                                           : ui::fmt("{0} 生成 · 椭圆曲线 P-256 · 设备自己签的", {made}));
+    // 点第一下只把按钮变成「确定换掉」，第二下才真换：换完所有认过的 PC 都要重新认一次
+    const bool red = cert_confirm;
+    u.set_text("ct.regen.t", red ? "确定换掉" : "重新生成证书");
+    if (u.changed("ct.regen", red ? 1 : 0)) {
+        if (lv_obj_t* b = u.box("ct.regen")) lv_obj_set_style_border_color(b, lv_color_hex(red ? 0xE5484D : 0xD5DEE8), 0);
+        u.set_text_color("ct.regen.t", red ? 0xE5484D : 0x4F5B67);
+        if (lv_obj_t* ic = u.box("ct.regen.ic")) { lv_obj_set_style_image_recolor(ic, lv_color_hex(red ? 0xE5484D : 0x4F5B67), 0); lv_obj_set_style_image_recolor_opa(ic, 255, 0); }
+    }
+    u.set_text("ct.msg", red ? "再点一下就换成新的" : "要点两下才会换");
+    // 换完（或者没换成）那句话写在中间那条带子上，不写在按钮旁边：
+    // 按钮旁边只有 220 px，核心给的原因常常比这长；带子有一整行
+    const int look = cert_msg.empty() ? 0 : cert_ok ? 1 : 2;
+    u.set_text_raw("ct.warn", cert_msg.empty() ? ui::tr("换一张新的以后，认过这台设备的 PC 都要重新认一次") : cert_msg);
+    if (u.changed("ct.look", look)) {
+        if (lv_obj_t* b = u.box("ct.band")) bg(b, look == 1 ? 0xE7F6EE : look == 2 ? 0xFDECEC : 0xFFF3E0, 255);
+        if (lv_obj_t* d = u.box("ct.dot")) bg(d, look == 1 ? 0x00B368 : look == 2 ? 0xE5484D : 0xF08C00, 255);
+        u.set_text_color("ct.warn", look == 1 ? 0x0A8A4F : look == 2 ? 0xA32B2F : 0x8A5200);
+    }
+}
+
 bool comm_action(const std::string& a) {
     if (a == "nav:settings") { cmv.msg.clear(); show("Comm"); return true; }
     // 自动检测那两屏（扫描中 / 对照结果）自己一套动作
     if (a == "cm:scan" || a.rfind("cs:", 0) == 0 || a.rfind("cr:", 0) == 0) return scan_action(a);
+    if (a.rfind("ct:", 0) == 0) {
+        if (!certdlg.scr) return true;
+        if (a == "ct:close") { lv_obj_add_flag(certdlg.scr, LV_OBJ_FLAG_HIDDEN); return true; }
+        if (a == "ct:regen") {
+            if (!cert_confirm) { cert_confirm = true; cert_msg.clear(); cert_ok = false; cert_dlg_show(); return true; }
+            cert_confirm = false;
+            const json r = ask({{"cmd", "sys.cert.regen"}});
+            cert_ok = r.value("ok", false);
+            cert_msg = cert_ok ? ui::tr("已经换成新的了，各台 PC 要重新认一次指纹") : core_text(r, "error", "证书没换成");
+            comm_fetch(true);                 // 指纹变了，页面上那一行也要跟着变
+            cert_dlg_show();
+            refresh();
+            return true;
+        }
+        return true;
+    }
     const bool dlg = a.rfind("cd:", 0) == 0 || a.rfind("cdbaud:", 0) == 0 || a.rfind("cdpar:", 0) == 0 || a.rfind("cdstop:", 0) == 0;
     if (a.rfind("cm:", 0) != 0 && !dlg) return false;
     if (dlg) {
@@ -101,6 +180,13 @@ bool comm_action(const std::string& a) {
         return true;
     }
     cmv.msg.clear();
+    if (a == "cm:cert") {                     // 「设备证书」那一行的「查看」
+        cert_confirm = false; cert_msg.clear(); cert_ok = false;
+        comm_fetch(true);                     // 指纹就在 comm.status 的答案里：先问一遍，别让框里空着
+        cert_dlg_show();
+        lv_obj_remove_flag(certdlg.scr, LV_OBJ_FLAG_HIDDEN);
+        return true;
+    }
     if (a.rfind("cm:dev:", 0) == 0) {
         const int k = a[7] - '0';
         if (!cmv.info.is_object() || k < 0 || k >= static_cast<int>(cmv.info["devices"].size())) return true;
@@ -183,6 +269,9 @@ void refresh_comm(Ui& u) {
     // 对外通信
     const std::string addr = cmv.info.value("address", "");
     u.set_text("cm.addr", addr.empty() ? "没连网" : addr);
+    // 设备证书：这一行只写缩写（整串 95 个字符，这一格放不下），点「查看」看全的
+    u.set_text_raw("cm.cert", cert_short(cert_fp()));
+    if (certdlg.scr && !lv_obj_has_flag(certdlg.scr, LV_OBJ_FLAG_HIDDEN)) cert_dlg_show();
     if (cmv.tcp.is_object()) {
         set_switch(u, "cm:tcp", cmv.tcp.value("enabled", true));
         set_switch(u, "cm:remote", cmv.tcp.value("allow_remote_control", true));

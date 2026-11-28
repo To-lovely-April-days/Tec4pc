@@ -199,6 +199,8 @@ TCP · 给 PC 工作站连	TCP · for the PC workstation
 超过就算 PC 掉线	Over this = PC dropped						
 允许远程控制	Remote control						
 关掉后 PC 只能看	Off = the PC can only watch						
+设备证书	Certificate						
+查看	View						
 PC 断开不影响本机控温和序列	A dropped PC does not affect local control						
 已连上的 PC	Connected PCs						
 1 台	1						
@@ -262,6 +264,13 @@ BHT pH 电极	BHT pH electrode
 还没问	Not asked yet						
 只发读指令（FC01/02/03/04），不会动继电器、不会改任何参数	Read commands only (FC01/02/03/04); no relay is switched and no parameter is changed						
 停止	Stop						
+这台设备的指纹	This device's fingerprint						
+2026-11-29 02:37 生成 · 椭圆曲线 P-256 · 设备自己签的	Created 2026-11-29 02:37 · elliptic curve P-256 · self-signed						
+PC 第一次连上来会显示同一串。对上了，PC 就把这台设备记住；以后对不上，就是有人冒充，PC 不会连上去。	The PC shows the same string the first time it connects. If they match, the PC remembers this device; if they ever stop matching, something is impersonating it and the PC will not connect.						
+换一张新的以后，认过这台设备的 PC 都要重新认一次	Every PC that trusted this device must confirm it again						
+重新生成证书	New certificate						
+点两下才换：先看清上面那条	Two taps to replace it						
+关闭	Close						
 退出程序	Quit						
 退出界面程序，回到 Windows 桌面	Quit the HMI program and go back to the Windows desktop						
 控制核心不退：控温、搅拌、加料照常进行	The control core stays up: temperature control, stirring and dosing keep running						
@@ -476,6 +485,9 @@ Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)
 快照存不了（导出目录写不进去）	The snapshot could not be saved (the export folder is not writable)						
 没找到 U 盘：插上以后再点一次	No USB drive found: plug one in and tap again						
 TEC导出	TEC export						
+只有触摸屏上能重新生成证书	The certificate can only be replaced on the touchscreen						
+这台机器上没有证书可换	There is no certificate on this machine						
+证书没换成	The certificate was not replaced						
 只有触摸屏上能退出控制核心	Only the touchscreen can quit the control core						
 有通道正在控温、跑序列或自整定，停下来才能退出	A channel is controlling, running a sequence or auto-tuning — stop it before quitting						
 这个程序不支持退出	This program does not support quitting						
@@ -567,6 +579,14 @@ Tr 探头	Tr probe
 认不准：{0}、{1} 都对得上，请人工指定	Ambiguous: {0} and {1} both match — pick one by hand						
 认不准：{0}、{1}、{2} 都对得上，请人工指定	Ambiguous: {0}, {1} and {2} all match — pick one by hand						
 认不准：{0}、{1}、{2}、{3} 都对得上，请人工指定	Ambiguous: {0}, {1}, {2} and {3} all match — pick one by hand						
+没有证书	No certificate						
+这台机器上没有证书：对外只能走明文	No certificate on this machine: outside connections are unencrypted						
+椭圆曲线 P-256 · 设备自己签的	Elliptic curve P-256 · self-signed						
+{0} 生成 · 椭圆曲线 P-256 · 设备自己签的	Created {0} · elliptic curve P-256 · self-signed						
+确定换掉	Replace it						
+再点一下就换成新的	Tap once more to replace it						
+要点两下才会换	Two taps to replace it						
+已经换成新的了，各台 PC 要重新认一次指纹	Replaced. Every PC must confirm the new fingerprint						
 没存进去	Could not save						
 「{0}」的参数已保存，重启控制核心后生效	Saved "{0}"; restart core to apply						
 {0} · 串口号	{0} · COM port						
@@ -919,6 +939,8 @@ PID 自整定	PID Auto-tune
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 已经换成新的了	Replaced with a new one						
+# 没换成	Not replaced						
 # PC 控制中 · 实验室电脑	PC: lab computer						
 # PC 控制中 · {0}	PC: {0}						
 # 清除全部步骤	Clear all steps						

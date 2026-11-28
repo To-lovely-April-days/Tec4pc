@@ -74,7 +74,10 @@ NOISY = {'seq.chip', 'ex.chip', 'cv.seg', 'pg.info', 'det.badge', 'ctl.temp.stat
          'f.arr', 'f.arr.u', 'f.arr.l', 'f.stir', 'f.target.l', 'det.title',
 #   · head.mode —— 通道标题栏那一行是三个固定词拼的（手动/程序 · 在干什么 · 控温方式），
 #     核心的话进不去；它名下那些句子是同一行表达式里别的变量带进来的
-         'head.mode'}
+#   · ct.warn —— 证书弹窗里那条带子。核心的话里只有 sys.cert.regen 那三句会落到这儿
+#     （「只有触摸屏上能…」「这台机器上没有证书可换」和生成失败的原因），
+#     量全套核心句子没有意义——按整套算这一处要报三十多条
+         'head.mode', 'ct.warn'}
 # 不是 set_text("位置名", "整句") 这么写的，抽不着，手工补上
 EXTRA = {
     # 设备连不上时状态行上那一句：核心当作 offline 交过来（apps/tec_core/main.cpp）

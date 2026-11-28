@@ -256,8 +256,9 @@ std::string CoreApp::state_json() {
 //   stir.set ch rpm                         dose.start ch dose{…}        dose.stop ch
 //   lamp.set ch on（照明：只记状态）   mark.add ch [text]（时间标记）   trend.snapshot ch（把趋势数据存成 CSV 快照）
 //   drives.list（插着的 U 盘）   export.copy [dest]（把导出目录拷到 U 盘）   runs.export 可带 from_min / to_min
-//   sys.info（版本、已运行多久、数据目录、磁盘剩余、炉次数、配方数）
+//   sys.info（版本、已运行多久、数据目录、磁盘剩余、炉次数、配方数、设备证书指纹）
 //   sys.exit（退出控制核心；只收本机的，两个通道都停着才收）
+//   sys.cert.regen（重新生成设备证书；只收本机的）
 //   comm.status（各设备通信参数和连接状态、连着的 PC、本机地址）
 //   trend.get ch [after] [max]（最近 3 小时的读数，2 秒一点，趋势曲线用）
 //   profile.get ch   profile.set ch segments[…]（手动结晶曲线，存盘；temp.profile 不带 segments 就用它）
@@ -632,6 +633,20 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 r["runs"] = RunRecorder::list(dir_).size();
                 r["recipes"] = recipes_.list().size();
                 r["gain_rows"] = table_[0].rows().size();
+                // 设备证书：指纹是 PC 认这台设备的唯一凭据，所以摆在设置页上给人对（用户 2026-11-29）。
+                // 证书在主程序手里，这里从它给的那份 json 里取
+                r["cert"] = extra.contains("cert") ? extra["cert"] : json(nullptr);
+            }
+            else if (cmd == "sys.cert.regen") {
+                // 换一张新证书。换完各台 PC 都要重新认一次指纹，所以只让站在机器跟前的人操作
+                if (remote) r = fail("只有触摸屏上能重新生成证书");
+                else if (!regen_cert) r = fail("这台机器上没有证书可换");
+                else {
+                    std::string why;
+                    const std::string fp = regen_cert(&why);
+                    if (fp.empty()) r = fail(why.empty() ? "证书没换成" : why);
+                    else r["fingerprint"] = fp;
+                }
             }
             else if (cmd == "sys.exit") {
                 const StationSnapshot snap = station_->snapshot();
@@ -658,6 +673,8 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 r["sim"] = extra.value("sim", false);
                 r["address"] = extra.value("address", std::string());
                 r["clients"] = extra.contains("clients") ? extra["clients"] : json::array();
+                // 设备证书：通信设置页上「设备证书」那一行要显示指纹（系统设置页走 sys.info，那边也有一份）
+                r["cert"] = extra.contains("cert") ? extra["cert"] : json(nullptr);
                 // 把每台 PC 自报的名字（hello）配到它的地址上：顶栏只写「PC 控制中」，
                 // 是哪台在这张表里看（用户 2026-11-29）
                 for (json& cj : r["clients"]) {

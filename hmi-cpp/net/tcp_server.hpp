@@ -4,6 +4,7 @@
 #pragma once
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -14,7 +15,18 @@ namespace tec {
 // 这台机器对外的那个 IPv4 地址（界面上「本机地址」那一行用）。没连网时返回空串
 std::string local_ip();
 
-struct ClientInfo { std::string address; double connected_s = 0; long rx = 0, tx = 0; };
+struct ClientInfo { std::string address; double connected_s = 0; long rx = 0, tx = 0; bool secure = false; };
+
+// 一条连接上的收发。明文就是直接对着套接字收发；加密的那层壳（net/tls.cpp）继承它。
+// 这么分一层是为了让这个文件不认识 mbedTLS：界面程序也编 tcp_server.cpp，
+// 它只用下面的 TcpClient，不该把一个加密库拖进触摸屏那两个产物里
+struct Stream {
+    virtual ~Stream() = default;
+    virtual bool pending() const { return false; }          // 库里还攒着已经解开、还没取走的内容（加密时有，明文永远没有）
+    virtual int read(char* buf, size_t n) = 0;              // >0 读到多少 / 0 这会儿没有 / <0 断了
+    virtual bool write(const char* data, size_t n) = 0;
+    virtual bool secure() const { return false; }
+};
 
 class TcpServer {
 public:
@@ -27,12 +39,17 @@ public:
     void stop();
     int port() const { return port_; }
     std::vector<ClientInfo> clients() const;
+    // 接上这个，对外这个口就同时收明文和加密两种连接：连进来的第一个字节是 0x16（TLS 握手的开头）
+    // 就交给它包一层，别的照明文走。这样换代时不用停机——新版 PC 走加密，老版和本机界面照旧
+    void set_tls(std::function<std::unique_ptr<Stream>(long long sock)> f) { tls_ = std::move(f); }
+    void drop_clients();                          // 把连着的 PC 全断掉（换了证书以后用：让各台 PC 重新认一次）。本机那条不动
 
 private:
     void accept_loop();
     void client_loop(long long sock, std::string addr, bool local, size_t slot);
     int port_, idle_timeout_s_;
     Handler handler_;
+    std::function<std::unique_ptr<Stream>(long long sock)> tls_;
     long long listen_ = -1;
     std::atomic<bool> quit_{false};
     std::thread accept_thread_;
@@ -52,10 +69,18 @@ public:
     bool connect_async(const std::string& host, int port);
     bool request(const std::string& line, std::string& reply, int timeout_ms = 3000);
     void close();
+    // 接上这个，连上以后就先握手、后面的收发都走加密（见 net/tls.cpp 的 tls_connect）。
+    // 界面程序嵌在 PC 工作站里跑的时候要用：它和触摸屏之间也是走网线的。
+    // 本机连本机（127.0.0.1）不用接，明文就行
+    void set_tls(std::function<std::unique_ptr<Stream>(long long sock)> f) { tls_ = std::move(f); }
+    bool secure() const { return io_ && io_->secure(); }
 
 private:
     bool finish_connect();
+    bool wrap_tls();
 
+    std::function<std::unique_ptr<Stream>(long long sock)> tls_;
+    std::unique_ptr<Stream> io_;
     long long sock_ = -1;
     std::string buf_;
     bool pending_ = false;          // 正在连、还没有结果

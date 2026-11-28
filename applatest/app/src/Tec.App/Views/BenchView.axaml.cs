@@ -100,7 +100,7 @@ public partial class BenchView : UserControl
         if (Tec.Drivers.TouchPanel.TouchPanelDriver.PanelEndpointOf(sel.Device.DriverId, sel.Device.Connection) is { } ep)
         {
             // 进去先看 A 孔（面板自己的 1 号工位），屏上也是这个落点
-            vm.ShowHint(PanelWindow.Open(sel.Title, ep.Host, ep.Port, 1));
+            vm.ShowHint(PanelWindow.Open(sel.Title, ep.Host, ep.Port, 1, ep.Fingerprint));
             return;
         }
         HmiWindow.Open(vm.Ws, sel.Id, sel.Title, sel.Channels.OrderBy(x => x).ToArray());

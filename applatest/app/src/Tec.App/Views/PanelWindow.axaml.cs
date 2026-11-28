@@ -23,12 +23,13 @@ public partial class PanelWindow : Window
     private void InitializeComponent() => AvaloniaXamlLoader.Load(this);
 
     /// <summary>
-    /// 打开（或转到）这台机器的面板。host / port 是它的控制核心在哪，channel 是进去先看哪个工位。
+    /// 打开（或转到）这台机器的面板。host / port 是它的控制核心在哪，channel 是进去先看哪个工位，
+    /// fingerprint 是设备参数里认过的那串证书指纹（空 = 还没认过，照连）。
     /// 返回空串是开了；不是空串就是没开成的原因，调用方显示给操作人。
     /// </summary>
-    public static string Open(string title, string host, int port, int channel)
+    public static string Open(string title, string host, int port, int channel, string fingerprint = "")
     {
-        var why = NativePanel.Attach(host, port, channel);
+        var why = NativePanel.Attach(host, port, channel, fingerprint);
 
         var win = _open;
         if (win is null)

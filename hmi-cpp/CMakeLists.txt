@@ -19,6 +19,28 @@ else()
   add_compile_options(-Wall -Wextra)
 endif()
 
+# 加密用的 mbedTLS（Apache-2.0，整份源码在 third_party 里，不用另外装东西）。
+# 只有控制核心用它：对外那个 TCP 口上，PC 过来的连接走 TLS，设备拿自签证书证明「我就是这台」。
+# 界面程序不碰它——界面是本机连本机，走明文，省得把一个加密库拖进触摸屏那两个产物里。
+# 库里 109 个 .c 全编：用不到的那些自己被 mbedtls_config.h 里的开关关成空文件，不会进最后的程序。
+# 警告全关：第三方代码，/W4 下几百条提示会把我们自己的警告淹掉（和 LVGL 一个处理）。
+set(MBEDTLS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls-3.6.8)
+if(NOT EXISTS ${MBEDTLS_DIR}/library/ssl_tls.c)
+  # 这个不像 LVGL 可以缺（缺 LVGL 只是不编界面）：对外那个口要用它加密，少了它编出来的核心不能用
+  message(FATAL_ERROR "没找到 third_party/mbedtls-3.6.8（加密用的，下载方法见 Windows编译说明.txt 第二节）")
+endif()
+file(GLOB MBEDTLS_SRC ${MBEDTLS_DIR}/library/*.c)
+add_library(mbedtls STATIC ${MBEDTLS_SRC})
+target_include_directories(mbedtls PUBLIC ${MBEDTLS_DIR}/include PRIVATE ${MBEDTLS_DIR}/library)
+if(MSVC)
+  target_compile_options(mbedtls PRIVATE /W0)
+else()
+  target_compile_options(mbedtls PRIVATE -w)
+endif()
+if(WIN32)
+  target_link_libraries(mbedtls PUBLIC bcrypt)      # 取随机数用系统的 BCryptGenRandom
+endif()
+
 # 核心库：不碰硬件、不碰界面的纯逻辑，在哪个系统上都能编、都能测
 add_library(tec_core_lib STATIC
   core/control/outer_loop.cpp
@@ -38,6 +60,7 @@ add_library(tec_core_lib STATIC
   core/sim/sim_hardware.cpp
   core/app/core_app.cpp
   net/tcp_server.cpp
+  net/tls.cpp
   core/app/real_devices.cpp
   core/app/port_scan.cpp
   io/modbus_rtu.cpp
@@ -51,6 +74,7 @@ add_library(tec_core_lib STATIC
   drivers/feed.cpp
 )
 target_include_directories(tec_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(tec_core_lib PRIVATE mbedtls)
 if(WIN32)
   target_sources(tec_core_lib PRIVATE io/win_serial.cpp)   # 真串口只有 Windows 版
   target_link_libraries(tec_core_lib PUBLIC ws2_32 setupapi)   # setupapi：列串口时要拿设备管理器里的名字和 USB 实例 ID
@@ -85,10 +109,10 @@ if(EXISTS ${LVGL_DIR}/lvgl.h)
     else()
       set(t tec_hmi_2x)
     endif()
-    add_executable(${t} ui/src/main.cpp ui/src/ui_kit.cpp net/tcp_server.cpp)
+    add_executable(${t} ui/src/main.cpp ui/src/ui_kit.cpp net/tcp_server.cpp net/tls.cpp)
     target_compile_definitions(${t} PRIVATE UI_SCALE=${sc} PAGES_INC="../gen/pages_${sc}.inc")
     target_include_directories(${t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui)
-    target_link_libraries(${t} PRIVATE lvgl)
+    target_link_libraries(${t} PRIVATE lvgl mbedtls)
     if(WIN32)
       target_link_libraries(${t} PRIVATE ws2_32)
     endif()
@@ -116,10 +140,10 @@ if(EXISTS ${LVGL_DIR}/lvgl.h)
   # 同一套界面再编一份动态库：PC 工作站（C#）把它装进自己的窗口，点「手动控制面板」弹出来的就是它。
   # 和触摸屏上跑的是同一份代码，所以两边长得一模一样、改设计稿两边一起变（用户 2026-11-24 定的）。
   # 按 2 倍画（2560×1440）：PC 屏幕大，缩下去显示比放大清楚
-  add_library(tec_hmi_core SHARED ui/src/main.cpp ui/src/ui_kit.cpp net/tcp_server.cpp)
+  add_library(tec_hmi_core SHARED ui/src/main.cpp ui/src/ui_kit.cpp net/tcp_server.cpp net/tls.cpp)
   target_compile_definitions(tec_hmi_core PRIVATE UI_SCALE=2 PAGES_INC="../gen/pages_2.inc" TEC_HMI_LIB=1)
   target_include_directories(tec_hmi_core PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/ui)
-  target_link_libraries(tec_hmi_core PRIVATE lvgl)
+  target_link_libraries(tec_hmi_core PRIVATE lvgl mbedtls)
   set_target_properties(tec_hmi_core PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
   if(WIN32)
     target_link_libraries(tec_hmi_core PRIVATE ws2_32)
@@ -193,6 +217,11 @@ add_test(NAME test_easymax COMMAND test_easymax ${CMAKE_CURRENT_SOURCE_DIR}/test
 add_executable(test_port_scan tests/test_port_scan.cpp)
 target_link_libraries(test_port_scan PRIVATE tec_core_lib)
 add_test(NAME test_port_scan COMMAND test_port_scan)
+
+# 证书和加密连接：测试里要自己扮一台 PC（当 TLS 客户端），所以直接连 mbedtls
+add_executable(test_tls tests/test_tls.cpp)
+target_link_libraries(test_tls PRIVATE tec_core_lib mbedtls)
+add_test(NAME test_tls COMMAND test_tls)
 
 add_executable(test_auto_tuner tests/test_auto_tuner.cpp)
 target_link_libraries(test_auto_tuner PRIVATE tec_core_lib)

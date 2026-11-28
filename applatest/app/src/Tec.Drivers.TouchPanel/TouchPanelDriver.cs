@@ -21,6 +21,7 @@ public sealed class TouchPanelDriver : IDeviceDriver
     {
         public const string Host = "地址";
         public const string Port = "端口";
+        public const string Fingerprint = "设备指纹";
     }
 
     public const string TagTr = "Tr", TagTj = "Tj", TagDt = "dT", TagTset = "Tset", TagDuty = "duty", TagTjSet = "Tjset",
@@ -39,9 +40,13 @@ public sealed class TouchPanelDriver : IDeviceDriver
     public ParameterSchema ConnectionSchema { get; } = new(new[]
     {
         Field.Text(Fields.Host, "触摸屏地址", "192.168.1.50", "触摸屏「设置 → 通信设置」里的本机地址"),
-        Field.Num(Fields.Port, "端口", 5020, "", 1024, 65535, 1)
+        Field.Num(Fields.Port, "端口", 5020, "", 1024, 65535, 1),
+        // 留空 = 还没认过：点一次「测试连接」就会把设备的指纹显示出来，和触摸屏上那串对一眼再填进来。
+        // 填了以后每次连都比一遍，对不上就不连——这是认准「连上的是这台设备」的唯一一道门（用户 2026-11-29）
+        Field.Text(Fields.Fingerprint, "设备指纹", "", "留空：点「测试连接」先把它显示出来")
     })
-    { Tip = "地址和端口照触摸屏「设置 → 通信设置 → 对外通信」里的填。那一页的「允许远程控制」关着时，工作站只能看、不能下命令。" };
+    { Tip = "地址和端口照触摸屏「设置 → 通信设置 → 对外通信」里的填。那一页的「允许远程控制」关着时，工作站只能看、不能下命令。" +
+            "「设备指纹」照「设备证书」那一行里的填，填了才认得出有人冒充这台设备。" };
 
     public ParameterSchema ConfigSchema { get; } = new(Array.Empty<FieldSpec>());
 
@@ -57,8 +62,15 @@ public sealed class TouchPanelDriver : IDeviceDriver
             var state = await client.AskAsync("state", ct).ConfigureAwait(false);
             var offline = state["offline"]?.GetValue<string>() ?? "";
             var sim = info["sim"]?.GetValue<bool>() == true;
+            var pinned = PanelClient.Normalize(connection.Str(Fields.Fingerprint));
+            var fp = client.LastFingerprint;
+            var cert = !client.Encrypted
+                ? "；这条线没有加密（触摸屏还是老版本，升级后才有设备证书）"
+                : pinned.Length > 0
+                    ? "；加密连接，设备指纹对得上"
+                    : $"；加密连接。设备指纹 {fp} —— 第一次连，请和触摸屏「设置 → 通信设置 → 设备证书」上那串对一遍，对上了填进「设备指纹」";
             var text = $"已连上触摸屏 {client.Endpoint}" + (sim ? "（仿真模式，没有连真设备）" : "") +
-                       (offline.Length > 0 ? $"；但触摸屏报告：{offline}" : "");
+                       (offline.Length > 0 ? $"；但触摸屏报告：{offline}" : "") + cert;
             return new ProbeResult(true, text) { Firmware = info["version"]?.GetValue<string>(), DetectedChannels = 2 };
         }
         catch (Exception ex) when (ex is IOException or PanelRefusedException)
@@ -83,11 +95,16 @@ public sealed class TouchPanelDriver : IDeviceDriver
     }
 
     private static PanelClient ClientOf(ParameterSet connection)
-        => new(connection.Str(Fields.Host, "127.0.0.1").Trim(), connection.Int(Fields.Port, 5020));
+        => new(connection.Str(Fields.Host, "127.0.0.1").Trim(), connection.Int(Fields.Port, 5020),
+               connection.Str(Fields.Fingerprint));
 
     /// <summary>
     /// 这台设备的「手动控制面板」该连哪里。不是这个机型就回 null（老台面上那台直连的，还开原来那扇窗）。
+    /// 指纹一起带上：面板那条线也是走网线连触摸屏的，和驱动这条线一样要认指纹
     /// </summary>
-    public static (string Host, int Port)? PanelEndpointOf(string driverId, ParameterSet connection)
-        => driverId == DriverId ? (connection.Str(Fields.Host, "127.0.0.1").Trim(), connection.Int(Fields.Port, 5020)) : null;
+    public static (string Host, int Port, string Fingerprint)? PanelEndpointOf(string driverId, ParameterSet connection)
+        => driverId == DriverId
+            ? (connection.Str(Fields.Host, "127.0.0.1").Trim(), connection.Int(Fields.Port, 5020),
+               PanelClient.Normalize(connection.Str(Fields.Fingerprint)))
+            : null;
 }
