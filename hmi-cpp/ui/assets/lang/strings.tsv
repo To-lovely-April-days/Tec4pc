@@ -460,6 +460,8 @@ Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)
 停止加料	Dosing stopped						
 步骤不对，或者超过了 6 步	A step is wrong, or there are more than 6						
 序列已经开始，不能增改	The sequence has started and cannot be edited						
+序列正暂停着：点「继续」接着做，或者先「结束序列」再重开	The sequence is paused: tap Resume, or end it first to start over						
+这个通道的序列已经在跑了	A sequence is already running on this channel						
 序列是空的	The sequence is empty						
 这个通道正在手动控温，先停止控温再开始序列	This channel is under manual control; stop it before starting a sequence						
 未命名序列	Unnamed sequence						
@@ -540,7 +542,7 @@ Tr 低于下限 {0} ℃（实测 {1} ℃）	Tr below the {0} ℃ limit (measured
 读不到 pH，暂停加料	No pH reading; dosing paused						
 已加到最大总量，不再加	The maximum total has been dosed; no more will be added						
 写进料系统出错：	Error writing to the dosing system: 						
-操作人结束了序列	The operator ended the sequence						
+操作人结束了序列	Ended by the operator						
 等待操作人确认	Waiting for the operator to acknowledge						
 已暂停，控温和加料都停了；点「继续」接着做这一步	Paused — control and dosing stopped; tap Resume to carry on with this step						
 控温被停止，序列中断在第 	Control was stopped; the sequence broke off at step 						

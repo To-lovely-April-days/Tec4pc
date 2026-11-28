@@ -178,7 +178,9 @@ void CoreApp::record(double t) {
     for (int c = 0; c < 2; c++) {
         Chan& ch = ch_[c];
         const SeqStatus q = ch.seq->status();
-        const bool seq_on = q.state == SeqState::Running || q.state == SeqState::WaitingConfirm;
+        // 暂停也算「这一炉还在进行」：关了记录文件，继续以后这一炉后半段就什么都不记了
+        //（而且暂停中釜温怎么漂的，恰恰是该记下来的）。用户 2026-11-29 报的
+        const bool seq_on = q.state == SeqState::Running || q.state == SeqState::WaitingConfirm || q.state == SeqState::Paused;
         const bool active = s.ch[c].running || s.ch[c].tuning || seq_on;
         if (k_ % 4 == 0) {
             const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -280,6 +282,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             std::lock_guard<std::mutex> g(m_);
             if (!from.empty()) pc_names_[from] = q.value("name", std::string());
             r = {{"ok", true}, {"version", kVersion}};
+            if (q.contains("id")) r["id"] = q["id"];      // 和别的命令一样带回 id：PC 那边是按 id 对应答的
             return r.dump();
         }
         // PC 下了一条会改东西的命令：记一笔「这会儿是它在控制」。只读的命令不算（PC 一直在读状态）
@@ -304,7 +307,11 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             const bool seq_busy = ss == SeqState::Running || ss == SeqState::WaitingConfirm || ss == SeqState::Paused;
             const bool tune_busy = c >= 0 && c < 2 && station_->snapshot().ch[c].tuning;
             r = {{"ok", true}};
-            if (needs_ch && (c < 0 || c > 1)) r = fail("通道只能是 1 或 2");
+            // 凡是带了 ch 的命令都要查范围，不只是「需要通道」的那几类：
+            // trend.get / profile.set / mark.add 这些也拿 ch 当下标使，ch:99 会越界——
+            // 而且它们是只读命令，关了「允许远程控制」也挡不住，局域网里谁发一条都能把核心打死
+            //（用户 2026-11-29 报的，照着发了一条，核心当场退出）
+            if ((needs_ch || q.contains("ch")) && (c < 0 || c > 1)) r = fail("通道只能是 1 或 2");
             // 序列或自整定在跑的时候，手动的控温 / 搅拌 / 加料命令要受控
             else if (!offline_reason.empty() && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "seq.start" || cmd == "tune.start"))
                 r = fail(offline_reason);
@@ -385,7 +392,9 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 else recipes_.save_channel(c, steps);
             }
             else if (cmd == "seq.start") {
-                if (ch_[c].seq->steps().empty()) r = fail("序列是空的");
+                // 暂停中不能「从头再开」：那会把前面几步重做一遍，加料步就是再加一遍料（用户 2026-11-29 报的）
+                if (seq_busy) r = fail(ss == SeqState::Paused ? "序列正暂停着：点「继续」接着做，或者先「结束序列」再重开" : "这个通道的序列已经在跑了");
+                else if (ch_[c].seq->steps().empty()) r = fail("序列是空的");
                 else if (station_->snapshot().ch[c].running) r = fail("这个通道正在手动控温，先停止控温再开始序列");
                 else { begin_run(c, q.value("name", std::string("未命名序列")), t); if (!ch_[c].seq->start(t)) r = fail("序列开始不了"); else note("开始序列"); }
             }

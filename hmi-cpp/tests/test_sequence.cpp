@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 using namespace tec;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("失败 %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -18,7 +19,8 @@ struct FakeOps : ChannelOps {
     bool ramp_done() const override { return ramp; }
     bool profile_done() const override { return prof; }
     void set_stir(double r) override { stir = r; log += "stir" + std::to_string(int(r)) + ";"; }
-    void start_dose(const DoseParams& d) override { dosing = true; dosed = 0; log += "dose" + std::to_string(d.pump) + ";"; }
+    std::vector<double> asked;      // 每次下给泵的量，验「暂停两次不会多加」
+    void start_dose(const DoseParams& d) override { dosing = true; dosed = 0; asked.push_back(d.volume_ml); log += "dose" + std::to_string(d.pump) + ";"; }
     bool dose_done() const override { return dosed >= 1.0; }
     double dose_progress() const override { return dosed; }
     void stop_dose() override { dosing = false; log += "dosestop;"; }
@@ -140,6 +142,67 @@ int main() {
         o7.dosed = 0.25; q7.tick(1.0);                                 // 加了四分之一
         CHECK(q7.pause(1.0) && q7.resume(2.0));
         CHECK(q7.status().state == SeqState::Running);
+    }
+
+    // 同一个加料步暂停两次：加进去的总量不能超过要加的量
+    // （用户 2026-11-29 在真泵上跑出来 20 mL 加成了 35 mL：泵的进度每下一次命令就从 0 重数，
+    //   第二次暂停时「还剩六成」说的是上一次那 12 mL 的六成，不是原来 20 mL 的）
+    {
+        FakeOps o8; SequenceRunner q8(o8);
+        std::vector<Step> st5(1);
+        st5[0].kind = StepKind::Dose; st5[0].dose.pump = 1; st5[0].dose.volume_ml = 20; st5[0].dose.mode = DoseMode::Rate;
+        q8.load(st5); q8.start(0);
+        CHECK(o8.asked.size() == 1 && std::fabs(o8.asked[0] - 20) < 1e-6);
+        o8.dosed = 0.4; q8.tick(1.0);                                  // 这一次做了四成 = 8 mL
+        CHECK(q8.pause(1.0) && q8.resume(6.0));
+        CHECK(o8.asked.size() == 2 && std::fabs(o8.asked[1] - 12) < 1e-6);
+        o8.dosed = 0.5; q8.tick(7.0);                                  // 这 12 mL 做了一半 = 6 mL，总共 14
+        CHECK(std::fabs(q8.status().step_progress - 0.7) < 1e-6);      // 进度按总量算，不会往回跳
+        CHECK(q8.pause(7.0) && q8.resume(12.0));
+        CHECK(o8.asked.size() == 3 && std::fabs(o8.asked[2] - 6) < 1e-6);   // 改之前这里下的是 10
+        double total = 0;
+        for (size_t i = 0; i + 1 < o8.asked.size(); i++) total += o8.asked[i] * (i == 0 ? 0.4 : 0.5);
+        CHECK(std::fabs(total + o8.asked.back() - 20) < 1e-6);         // 已加 + 这次要加 = 20，一滴不多
+        // 已经加够了再暂停继续：不许再下一次命令，这一步直接算做完
+        o8.dosed = 1.0;                                                // 剩下那 6 mL 也加完了（还没来得及 tick）
+        CHECK(q8.pause(13.0) && q8.resume(18.0));
+        CHECK(o8.asked.size() == 3);
+        q8.tick(19.0);
+        CHECK(q8.status().state == SeqState::Done);
+    }
+    // 等待步暂停后继续：前一步的控温要接回来。
+    // 不接回来的话，釜没在控温而序列状态还写着「运行中」，下一步就把料泵进一个没控温的釜里（用户 2026-11-29 报的）
+    {
+        FakeOps o9; SequenceRunner q9(o9);
+        std::vector<Step> st6(2);
+        st6[0].kind = StepKind::Reactor; st6[0].target.value = 50; st6[0].target.arrive = Arrive::Duration; st6[0].target.duration_min = 5;
+        st6[1].kind = StepKind::Wait; st6[1].minutes = 10;
+        q9.load(st6); double tt = 0; q9.start(tt);
+        o9.pv = 50;
+        for (int i = 0; i < 70; i++) { tt += 0.5; q9.tick(tt); }        // 到温并稳住 30 s
+        CHECK(q9.status().index == 1);                                  // 进「等待」
+        CHECK(q9.pause(tt) && !o9.running);                             // 暂停把控温也停了（当面定的语义）
+        o9.log.clear();
+        tt += 10; CHECK(q9.resume(tt));
+        CHECK(o9.running);                                              // 改之前这里是红的：等待步不下控温，谁也没把它开回来
+        CHECK(o9.log.find("Tr50;") != std::string::npos);               // 接回来的是上一个温度步的目标
+        tt += 0.5; q9.tick(tt);
+        CHECK(q9.status().state == SeqState::Running);
+        // 等待步里控温被安全联锁停了：序列也得停下，不能装作没事往下走
+        o9.running = false;
+        for (int i = 0; i < 10; i++) { tt += 0.5; q9.tick(tt); }
+        CHECK(q9.status().state == SeqState::Faulted);
+    }
+    // 暂停中不许「从头再开」：那会把前面几步重做一遍，加料步就是再加一遍料
+    {
+        FakeOps oa; SequenceRunner qa(oa);
+        std::vector<Step> st7(1);
+        st7[0].kind = StepKind::Wait; st7[0].minutes = 10;
+        qa.load(st7); qa.start(0);
+        CHECK(qa.pause(1.0));
+        CHECK(!qa.start(2.0));                                          // 改之前这里会从第 1 步重来
+        CHECK(!qa.load(st7));                                           // 暂停中也不许换步骤
+        CHECK(qa.status().state == SeqState::Paused);
     }
 
     std::printf(fails ? "\n%d 项失败\n" : "任务序列：全部通过\n", fails);

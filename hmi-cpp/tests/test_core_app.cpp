@@ -269,6 +269,42 @@ int main(int argc, char** argv) {
         CHECK(l5({{"cmd", "sys.exit"}})["ok"] == true && called == 1);                // 都停了才退
         fs::remove_all(b5, ec);
     }
+    // ── 外面随手发一条就能打死核心？不行（用户 2026-11-29 报的）──
+    // trend.get / profile.set / mark.add 这些也拿 ch 当下标使，原来只给「需要通道」的那几类查了范围，
+    // 这些只读命令漏在外面：ch:99 会越界，核心当场退出。而且只读命令关了「允许远程控制」也挡不住
+    {
+        for (const char* cmd : {"trend.get", "profile.get", "mark.add", "lamp.set", "trend.snapshot", "seq.get"}) {
+            const json bad = local({{"cmd", cmd}, {"ch", 99}});
+            CHECK(bad["ok"] == false);
+            const json bad0 = local({{"cmd", cmd}, {"ch", 0}});
+            CHECK(bad0["ok"] == false);
+        }
+        CHECK(local({{"cmd", "profile.set"}, {"ch", -5}, {"segments", json::array()}})["ok"] == false);
+        CHECK(local({{"cmd", "state"}})["ok"] == true);        // 核心还活着
+    }
+    // hello 的应答也要带回 id：PC 那边是按 id 对应答的
+    {
+        const json h = local({{"cmd", "hello"}, {"name", "实验室电脑"}, {"id", 77}});
+        CHECK(h["ok"] == true && h.contains("id") && h["id"] == 77);
+    }
+    // 暂停中不收 seq.start：收了就从第 1 步重来，加料步会再加一遍料
+    {
+        CHECK(local({{"cmd", "seq.load"}, {"ch", 1}, {"steps", json::array({{{"kind", "wait"}, {"minutes", 5}}})}})["ok"] == true);
+        CHECK(local({{"cmd", "seq.start"}, {"ch", 1}})["ok"] == true);
+        run(2);
+        CHECK(local({{"cmd", "seq.pause"}, {"ch", 1}})["ok"] == true);
+        run(2);
+        const json again = local({{"cmd", "seq.start"}, {"ch", 1}});
+        CHECK(again["ok"] == false);
+        CHECK(local({{"cmd", "state"}})["ch"][0]["seq"]["state"] == "paused");      // 还停在原地，没从头再来
+        // 暂停中这一炉的记录不能关：继续以后还要往同一个文件里记
+        CHECK(local({{"cmd", "state"}})["ch"][0]["run"].is_string());
+        CHECK(local({{"cmd", "seq.resume"}, {"ch", 1}})["ok"] == true);
+        run(2);
+        CHECK(local({{"cmd", "state"}})["ch"][0]["run"].is_string());
+        CHECK(local({{"cmd", "seq.end"}, {"ch", 1}})["ok"] == true);
+        run(2);
+    }
     // 服务端看得到这台 PC
     CHECK(srv.clients().size() == 1 && srv.clients()[0].address == "127.0.0.1" && srv.clients()[0].rx > 20);
     pc.close();

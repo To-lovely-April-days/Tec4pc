@@ -99,6 +99,7 @@ public:
 private:
     void enter(double t);
     void apply_step(double done_s);                // 把这一步要做的动作发出去；done_s = 这一步已经做掉了多少秒（继续时用）
+    void hold_last_temp();                         // 把「上一个温度步」的目标再下一次，让釜保持住（继续等待 / 加料 / 搅拌步时用）
     ChannelOps& ops_;
     std::vector<Step> steps_;
     SeqStatus st_;
@@ -106,6 +107,14 @@ private:
     double paused_at_ = 0;                         // 按下暂停的那一刻
     double grace_until_ = 0;                       // 刚继续那两秒不查「控温是不是被停了」：控温要下一拍才真正起来
     SeqState before_pause_ = SeqState::Running;    // 暂停前是在跑还是在等人确认
+    // 序列这会儿认为「釜应该在控着温」。温度步下发之后一直是真，直到序列结束。
+    // 等待 / 加料 / 搅拌这些步本身不下控温，但前一步的控温还在跑着——它要是停了（安全联锁、通信断），
+    // 序列不能装作没事往下走，更不能往一个没控温的釜里泵料
+    bool temp_expected_ = false;
+    // 加料步跨暂停的账：dosed_ml_ 是这一步已经加进去的总量，dose_asked_ml_ 是最近一次下给泵的量。
+    // 泵自己的进度每下一次命令就从 0 重来，所以剩多少必须由这边记
+    double dosed_ml_ = 0, dose_asked_ml_ = 0;
+    bool dose_skip_ = false;                       // 剩余量已经加完了，这一步不用再下一次
     bool confirmed_ = false, have_start_pv_ = false;
 };
 
