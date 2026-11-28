@@ -41,6 +41,24 @@ typedef int sock_t;
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
 
+// ── 只走 TLS 1.2（2026-11-29）──
+// 握手是各连接在自己的线程上同时做的，一把锁都不拿（见 6a8060c）。这在 TLS 1.2 上是安全的，在 TLS 1.3 上不是：
+//   · 我们带的这份 mbedTLS 3.6.8 配置里 TLS 1.3 是开着的（MBEDTLS_SSL_PROTO_TLS1_3），
+//     而 3.6 的 TLS 1.3 不管 MBEDTLS_USE_PSA_CRYPTO 开没开，密钥交换都走 PSA：每次握手往进程里那一张全局的
+//     「PSA 密钥表」里放一把临时密钥（psa_generate_key / psa_import_key），用完再删
+//   · 那张表只有开了 MBEDTLS_THREADING_C 才有锁，我们这份配置没开——两条连接同时握手就是两个线程同时改它
+// 办法是把服务端和客户端都封顶在 TLS 1.2：MBEDTLS_USE_PSA_CRYPTO 关着时，1.2 的握手（ECDHE-ECDSA、记录层加解密、
+// PRF）全走老的那套 ecdh / ecdsa / cipher / md，各连接各一份上下文，不碰 PSA 密钥表。照着这份配置把
+// ssl_tls12_server.c、ssl_tls12_client.c、ssl_tls.c、ssl_msg.c、pk*.c、ecp*.c 预处理过一遍核对过：
+// 留下来的 PSA 密钥表调用只有 ssl_tls.c 里收尾时那一句 psa_destroy_key(xxdh_psa_privkey)——1.2 不用那把钥匙，
+// 它是 0，psa_destroy_key 见 0 直接返回，不碰表。
+// 为什么不改成开 MBEDTLS_THREADING_C：third_party 不进仓库，改那份配置要每台编译机都改对，Windows 上还得
+// 自己写一套 THREADING_ALT；而 PC 那头（.NET SslStream）和 openssl 都支持 1.2，封顶 1.2 不丢任何东西。
+// 下面这道卡：哪天有人把 USE_PSA_CRYPTO 打开了（那样 1.2 也会走 PSA 密钥表），又没开 THREADING_C，编译直接停下
+#if defined(MBEDTLS_USE_PSA_CRYPTO) && !defined(MBEDTLS_THREADING_C)
+#error "MBEDTLS_USE_PSA_CRYPTO 开着而 MBEDTLS_THREADING_C 没开：并发握手会同时改 PSA 密钥表。见 net/tls.cpp 开头的说明"
+#endif
+
 namespace tec {
 namespace {
 
@@ -127,9 +145,8 @@ int sock_recv(void* ctx, unsigned char* buf, size_t len) {
 
 }  // namespace
 
-// 一条加密连接。每条连接自带一套随机数发生器和一份 ssl 配置，
-// 只有证书和私钥是和别人共用的（它们握手时只读，但 mbedTLS 的椭圆曲线算法内部有懒加载的表，
-// 两条连接同时握手会一起写那张表——所以握手要排队，见 Impl::accept）
+// 一条加密连接。每条连接自带一套随机数发生器、一份 ssl 配置，服务端这头连证书和私钥也是自己的一份
+// （从 PEM 现解），彼此什么都不共用，所以握手不用排队、也不拿锁（只走 TLS 1.2 的理由见文件开头）
 namespace {
 struct TlsStream : Stream {
     ~TlsStream() override {
@@ -283,7 +300,7 @@ bool make_pair(mbedtls_ctr_drbg_context& drbg, std::string& cert_pem, std::strin
 }  // namespace
 
 std::unique_ptr<TlsIdentity> TlsIdentity::load_or_create(const std::string& dir, std::string* error) {
-    // PSA 那套接口要先初始化一次：mbedTLS 3.6 的 TLS 1.3 走的是它
+    // PSA 那套接口要先初始化一次（只走 1.2 以后握手用不着它，但库里别的地方可能查它初始化过没有，留着无害）
     static const psa_status_t psa_rc = psa_crypto_init();
     if (psa_rc != PSA_SUCCESS) { if (error) *error = "加密库起不来（psa " + std::to_string(psa_rc) + "）"; return nullptr; }
 
@@ -393,6 +410,9 @@ std::unique_ptr<Stream> TlsIdentity::accept(long long sock) {
     if (mbedtls_pk_parse_key(&s->key_, reinterpret_cast<const unsigned char*>(key_pem.c_str()), key_pem.size() + 1,
                              nullptr, 0, mbedtls_ctr_drbg_random, &s->drbg_) != 0) return nullptr;
     if (mbedtls_ssl_config_defaults(&s->conf_, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT) != 0) return nullptr;
+    // 只走 TLS 1.2：1.3 的握手要动进程全局的 PSA 密钥表，而这里是好几条连接同时握手、不拿锁（见文件开头）
+    mbedtls_ssl_conf_min_tls_version(&s->conf_, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_max_tls_version(&s->conf_, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_rng(&s->conf_, mbedtls_ctr_drbg_random, &s->drbg_);
     mbedtls_ssl_conf_authmode(&s->conf_, MBEDTLS_SSL_VERIFY_NONE);      // 不查对方的证书：PC 不带证书，认的是「设备的指纹」这一个方向
     if (mbedtls_ssl_conf_own_cert(&s->conf_, &s->crt_, &s->key_) != 0) return nullptr;
@@ -426,6 +446,9 @@ std::unique_ptr<Stream> tls_connect(long long sock, const std::string& pin, std:
     if (mbedtls_ctr_drbg_seed(&s->drbg_, mbedtls_entropy_func, &s->ent_,
                               reinterpret_cast<const unsigned char*>(kSeed), sizeof kSeed - 1) != 0) return fail("随机数发生器起不来");
     if (mbedtls_ssl_config_defaults(&s->conf_, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT) != 0) return fail("配不起来");
+    // 客户端这头也封顶 1.2：PC 工作站里嵌的界面库可能同时连好几台（换机器、重连），一样不能并发动 PSA 密钥表
+    mbedtls_ssl_conf_min_tls_version(&s->conf_, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_max_tls_version(&s->conf_, MBEDTLS_SSL_VERSION_TLS1_2);
     mbedtls_ssl_conf_rng(&s->conf_, mbedtls_ctr_drbg_random, &s->drbg_);
     // 不查证书链、不查名字：设备的证书是自己签的，认的是指纹
     mbedtls_ssl_conf_authmode(&s->conf_, MBEDTLS_SSL_VERIFY_NONE);

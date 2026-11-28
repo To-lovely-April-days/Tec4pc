@@ -10,6 +10,8 @@
 #include <filesystem>
 #include <string>
 #include <thread>
+#include <atomic>
+#include <vector>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -43,7 +45,15 @@ namespace {
 // 扮一台 PC：连上去、握手、发一行、收一行，顺便把对方证书的指纹算出来
 // （PC 认设备就是这么认的：指纹对上了才认这台机器）
 struct FakePc {
-    std::string fingerprint, reply;
+    std::string fingerprint, reply, version;
+    bool only_tls13 = false;            // 装成一台只会 TLS 1.3 的客户端（设备只走 1.2，这台应当握不上手）
+    // 这台假 PC 自己也封顶 1.2。并发那一段要用：几台假 PC 是同一个进程里的几个线程，缺省配置的客户端
+    // 一开口就按 TLS 1.3 生成 key_share，那一下就是在没锁的 PSA 密钥表上并发写——试过，会报
+    // MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED（−0x006E）、握手失败。这正是设备那头要躲开的那件事，
+    // 只不过这回出在测试自己身上。真的 PC 各是各的进程，碰不到这个
+    bool max_tls12 = false;
+    int rounds = 1;                     // 握完手以后来回说几句（每句一行，等一行回来再说下一句）
+    std::vector<std::string> replies;
     bool run(int port, const std::string& line) {
         mbedtls_net_context net; mbedtls_net_init(&net);
         mbedtls_entropy_context ent; mbedtls_entropy_init(&ent);
@@ -63,6 +73,11 @@ struct FakePc {
         // 不查证书链：设备的证书是自己签的，PC 认的是指纹，不是哪个机构签的
         mbedtls_ssl_conf_authmode(&conf, MBEDTLS_SSL_VERIFY_NONE);
         mbedtls_ssl_conf_rng(&conf, mbedtls_ctr_drbg_random, &drbg);
+        if (max_tls12) mbedtls_ssl_conf_max_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_2);
+        if (only_tls13) {
+            mbedtls_ssl_conf_min_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_3);
+            mbedtls_ssl_conf_max_tls_version(&conf, MBEDTLS_SSL_VERSION_TLS1_3);
+        }
         if (mbedtls_ssl_setup(&ssl, &conf) != 0) return false;
         mbedtls_ssl_set_bio(&ssl, &net, mbedtls_net_send, mbedtls_net_recv, nullptr);
         for (;;) {
@@ -78,20 +93,29 @@ struct FakePc {
         fingerprint.clear();
         for (int i = 0; i < 32; i++) { if (i) fingerprint += ':'; fingerprint += kHex[h[i] >> 4]; fingerprint += kHex[h[i] & 0x0F]; }
 
-        const std::string msg = line + "\n";
-        size_t off = 0;
-        while (off < msg.size()) {
-            const int rc = mbedtls_ssl_write(&ssl, reinterpret_cast<const unsigned char*>(msg.data()) + off, msg.size() - off);
-            if (rc > 0) { off += static_cast<size_t>(rc); continue; }
-            if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return false;
+        version = mbedtls_ssl_get_version(&ssl);
+
+        std::string pending;
+        for (int k = 0; k < rounds; k++) {
+            const std::string msg = (rounds > 1 ? line.substr(0, line.size() - 1) + ",\"n\":" + std::to_string(k) + "}" : line) + "\n";
+            size_t off = 0;
+            while (off < msg.size()) {
+                const int rc = mbedtls_ssl_write(&ssl, reinterpret_cast<const unsigned char*>(msg.data()) + off, msg.size() - off);
+                if (rc > 0) { off += static_cast<size_t>(rc); continue; }
+                if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return false;
+            }
+            unsigned char buf[512];
+            while (pending.find('\n') == std::string::npos) {
+                const int rc = mbedtls_ssl_read(&ssl, buf, sizeof buf - 1);
+                if (rc > 0) { pending.append(reinterpret_cast<char*>(buf), static_cast<size_t>(rc)); continue; }
+                if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return false;
+            }
+            const size_t nl = pending.find('\n');
+            reply = pending.substr(0, nl);
+            pending.erase(0, nl + 1);
+            while (!reply.empty() && reply.back() == '\r') reply.pop_back();
+            replies.push_back(reply);
         }
-        unsigned char buf[512];
-        for (;;) {
-            const int rc = mbedtls_ssl_read(&ssl, buf, sizeof buf - 1);
-            if (rc > 0) { buf[rc] = 0; reply.append(reinterpret_cast<char*>(buf), static_cast<size_t>(rc)); if (reply.find('\n') != std::string::npos) break; continue; }
-            if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return false;
-        }
-        while (!reply.empty() && (reply.back() == '\n' || reply.back() == '\r')) reply.pop_back();
         return true;
     }
 };
@@ -241,6 +265,54 @@ int main() {
 #else
         ::close(st);
 #endif
+    }
+
+    // 7. 只走 TLS 1.2，而且好几条连接同时握手、同时说话都没事（2026-11-29）。
+    //    设备这份 mbedTLS 里 TLS 1.3 是编进去的，但它的握手要动进程全局的 PSA 密钥表，那张表没有锁；
+    //    我们的握手又是各连接在自己线程上同时做的——所以两头都封顶在 1.2（见 net/tls.cpp 开头）
+    {
+        FakePc v;
+        CHECK(v.run(port, "{\"cmd\":\"state\"}") && v.version == "TLSv1.2");
+        FakePc only13;                                   // 只会 1.3 的客户端：设备不陪它，握不上手
+        only13.only_tls13 = true;
+        CHECK(!only13.run(port, "{\"cmd\":\"state\"}"));
+        // 并发：10 条连接同时握手，每条再来回说 20 句，再加 4 条界面那种客户端（tls_connect）一起连
+        // （服务端同时最多 16 条，留两条的余量给前面刚关掉、还没收完摊的）。
+        // 每一句的应答都要原样对得上（串了、丢了、某条握手卡死，都算错）
+        constexpr int kPcs = 10, kRounds = 20, kClients = 4;
+        std::vector<FakePc> pcs(kPcs);
+        std::vector<std::thread> ths;
+        std::atomic<int> ok_pcs{0}, ok_clients{0};
+        for (int i = 0; i < kPcs; i++) {
+            pcs[i].rounds = kRounds;
+            pcs[i].max_tls12 = true;
+            ths.emplace_back([&, i] {
+                const std::string line = "{\"cmd\":\"state\",\"who\":" + std::to_string(i) + "}";
+                if (!pcs[i].run(port, line) || pcs[i].fingerprint != second || pcs[i].version != "TLSv1.2" || static_cast<int>(pcs[i].replies.size()) != kRounds) return;
+                for (int k = 0; k < kRounds; k++) {
+                    const std::string want = "\"who\":" + std::to_string(i) + ",\"n\":" + std::to_string(k) + "}";
+                    if (pcs[i].replies[k].find(want) == std::string::npos) return;
+                }
+                ok_pcs++;
+            });
+        }
+        for (int i = 0; i < kClients; i++) {
+            ths.emplace_back([&, i] {
+                TcpClient cli;
+                cli.set_tls([&](long long sock) { return tls_connect(sock, second, nullptr, nullptr); });
+                if (!cli.connect("127.0.0.1", port, 5000) || !cli.secure()) return;
+                for (int k = 0; k < kRounds; k++) {
+                    std::string r;
+                    const std::string tag = "c" + std::to_string(i) + "-" + std::to_string(k);
+                    if (!cli.request("{\"cmd\":\"" + tag + "\"}", r, 5000) || r.find(tag) == std::string::npos) return;
+                }
+                ok_clients++;
+            });
+        }
+        for (auto& t : ths) t.join();
+        CHECK(ok_pcs == kPcs);
+        CHECK(ok_clients == kClients);
+        if (ok_pcs != kPcs || ok_clients != kClients) std::printf("  （并发：PC %d / %d，界面客户端 %d / %d）\n", ok_pcs.load(), kPcs, ok_clients.load(), kClients);
     }
 
     srv.stop();
