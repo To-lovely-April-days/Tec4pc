@@ -182,6 +182,9 @@ int main(int argc, char** argv) {
         run(2);
         json al = pc({{"cmd", "alarm.list"}});
         CHECK(al["alarms"].size() == 1);
+        // 开控那一拍就被联锁停掉的这一炉，也要收尾（原来永远写着 running，下次开控还往这个旧文件夹里记）
+        run(2);
+        { const json rl2 = pc({{"cmd", "runs.list"}}); bool any_running = false; for (auto& x : rl2["runs"]) any_running |= x["running"] == true; CHECK(rl2["runs"].size() == 2 && !any_running); }
         json a0 = al["alarms"][0];
         CHECK(a0["key"] == "ot:2" && a0["ch"] == 2 && a0["acked"] == false && a0["cleared"] == false && a0["active"] == true);
         CHECK(a0["raised_t"].is_string() && std::regex_match(a0["raised_t"].get<std::string>(), kIso) && a0["cleared_t"].is_null() && a0["ack_t"].is_null() && a0["ack_by"].is_null());

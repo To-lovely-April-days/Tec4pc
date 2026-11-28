@@ -193,7 +193,12 @@ int main(int argc, char** argv) {
         const json sn = remote({{"cmd", "trend.snapshot"}, {"ch", 1}});
         CHECK(sn["ok"] == true && sn["rows"].get<int>() > 10 && fs::exists(base / "Exports" / fs::u8path("快照") / fs::u8path(sn["file"].get<std::string>())));
         const json rl = remote({{"cmd", "runs.list"}});
-        const std::string rid = rl["runs"].back()["id"];                    // 最早那一炉：通道 1 控到 40 ℃，跑了两分多钟
+        // 最早那一炉：通道 1 控到 40 ℃，跑了两分多钟。按名字找，不按排序取最后一个：炉号是墙上的钟到秒，
+        // 测试跑得快，好几炉落在同一秒里，排序就按名字比了（原来取到的其实是一炉开控就被联锁停掉、
+        // 却一直没收尾、空记了好几分钟的「手动控温」，碰巧够长才过的）
+        std::string rid;
+        for (auto& x : rl["runs"]) if (x["name"] == "端到端") rid = x["id"];
+        CHECK(!rid.empty());
         CHECK(remote({{"cmd", "runs.export"}, {"ids", json::array({rid})}, {"interval_s", 1}, {"from_min", 0.5}, {"to_min", 1.0}})["exported"] == 1);
         size_t lines = 0;
         for (auto& e : fs::directory_iterator(base / "Exports")) if (e.path().filename().u8string().find("0-1 min") != std::string::npos || e.path().filename().u8string().find("（") != std::string::npos) {

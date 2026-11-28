@@ -175,6 +175,10 @@ void CoreApp::begin_run(int ch, const std::string& name, double t) {
     c.run_name = name;
     c.rec->begin(name, ch + 1);
     c.rec_t0 = t; c.last_step = -1; c.step_t0 = 0;
+    // 记成「这一炉在进行」：原来要等 record() 亲眼看见一拍在控温才算。开控那一拍就被联锁停掉的话
+    //（限值比现在的温度还低），record() 从来没见过它「在进行」，于是这一炉永远不收尾——runs.list 里一直写着
+    // running，下次在这个通道开控还会接着往这个旧文件夹里记（begin_run 见 rec 开着就直接返回）
+    c.was_active = true;
     if (c.rec->active()) note_event(ch, "core", "", "run.begin", {name});
 }
 
