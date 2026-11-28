@@ -62,6 +62,7 @@ add_library(tec_core_lib STATIC
   core/data/run_files.cpp
   core/sim/sim_hardware.cpp
   core/app/core_app.cpp
+  core/app/core_events.cpp
   net/tcp_server.cpp
   net/tls.cpp
   core/app/real_devices.cpp

@@ -59,17 +59,6 @@ const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "rec
 // PC 那边按这张表判断「这台设备的核心认不认得这几条命令」，老版本的核心没有这一项
 const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "tls1.2"};
 
-std::string f1s(double v) { char b[32]; std::snprintf(b, sizeof b, "%.1f", v); return b; }
-std::string f0s(double v) { char b[32]; std::snprintf(b, sizeof b, "%.0f", v); return b; }
-
-const char* step_kind_name(StepKind k) {
-    switch (k) {
-        case StepKind::Reactor: return "釜内温度"; case StepKind::Jacket: return "夹套温度"; case StepKind::Reflux: return "蒸回流";
-        case StepKind::Crystal: return "结晶"; case StepKind::Stir: return "搅拌转速"; case StepKind::Wait: return "等待";
-        case StepKind::Dose: return "加料"; default: return "暂停确认";
-    }
-}
-
 // 一条报警交给外面的样子。触摸屏用的那几样（id t ch title title_t args action acked）原样保留；
 // 新加的是 PC 要的：稳定的 key、了结没有、几点报的 / 几点没的 / 几点谁确认的。
 // t 是核心的时间：盘上读回来的历史没有这一项，按墙上的钟折算（now_t − (now_wall − 报出来那一刻)）
@@ -186,59 +175,13 @@ void CoreApp::begin_run(int ch, const std::string& name, double t) {
     c.run_name = name;
     c.rec->begin(name, ch + 1);
     c.rec_t0 = t; c.last_step = -1; c.step_t0 = 0;
-    if (c.rec->active()) log_event(ch, "core", "", "run.begin", "这一炉开始记录：" + name);
+    if (c.rec->active()) note_event(ch, "core", "", "run.begin", {name});
 }
 
 std::string CoreApp::who_of(bool remote, const std::string& from) const {
     if (!remote) return std::string();
     auto it = pc_names_.find(from);
     return it != pc_names_.end() && !it->second.empty() ? it->second : from;
-}
-
-void CoreApp::log_event(int ch0, const std::string& source, const std::string& who, const std::string& kind, const std::string& text, int alarm_id, const std::string& alarm_key) {
-    if (!events_) return;
-    EventRec e;
-    e.ch = ch0 >= 0 && ch0 < 2 ? ch0 + 1 : 0;
-    e.source = source; e.who = who; e.kind = kind; e.text = text;
-    if (ch0 >= 0 && ch0 < 2 && ch_[ch0].rec && ch_[ch0].rec->active()) e.run = ch_[ch0].rec->id();
-    e.alarm_id = alarm_id; e.alarm_key = alarm_key;
-    events_->add(e);
-}
-
-void CoreApp::drain_alarms(const std::string& source, const std::string& who) {
-    for (const AlarmChange& c : station_->take_alarm_changes()) {
-        alarm_store_->record(c);
-        const Alarm& a = c.alarm;
-        if (c.op == AlarmOp::Raise) log_event(a.ch, "core", "", "alarm.raised", a.title, a.id, a.key);
-        else if (c.op == AlarmOp::Clear) log_event(a.ch, "core", "", "alarm.cleared", "报警的情况已经没了：" + a.title, a.id, a.key);
-        else log_event(a.ch, source, who, "alarm.ack", "确认报警：" + a.title, a.id, a.key);
-    }
-}
-
-void CoreApp::watch_changes() {
-    const AuxSnapshot a = aux_->snapshot();
-    for (int c = 0; c < 2; c++) {
-        const SeqStatus q = ch_[c].seq->status();
-        const SeqState prev = seen_seq_[c];
-        const bool live = q.state == SeqState::Running || q.state == SeqState::WaitingConfirm;
-        const bool was_live = prev == SeqState::Running || prev == SeqState::WaitingConfirm || prev == SeqState::Paused;
-        const auto& steps = ch_[c].seq->steps();
-        if (live && (!was_live || q.index != seen_step_[c]) && q.index >= 0 && q.index < static_cast<int>(steps.size()))
-            log_event(c, "core", "", "seq.step", "进入第 " + std::to_string(q.index + 1) + " 步（" + step_kind_name(steps[q.index].kind) + "）");
-        if (q.state == SeqState::WaitingConfirm && prev != SeqState::WaitingConfirm && prev != SeqState::Paused)
-            log_event(c, "core", "", "seq.wait_confirm", "等操作人确认：" + q.note);
-        if (q.state == SeqState::Done && prev != SeqState::Done) log_event(c, "core", "", "seq.done", "序列做完了（共 " + std::to_string(q.count) + " 步），温度保持中");
-        if (q.state == SeqState::Faulted && prev != SeqState::Faulted) log_event(c, "core", "", "seq.fault", q.note);
-        seen_seq_[c] = q.state;
-        seen_step_[c] = q.index;
-        const DoseStatus& d = a.dose[c];
-        if (d.active && !seen_dose_[c])
-            log_event(c, "core", "", "dose.started", d.mode == DoseMode::PhHold ? "开始 pH 反馈加料：泵 " + std::to_string(d.pump) + "，最多 " + f1s(d.target_ml) + " mL"
-                                                                              : "开始加料：泵 " + std::to_string(d.pump) + "，" + f1s(d.target_ml) + " mL");
-        if (!d.active && seen_dose_[c])
-            log_event(c, "core", "", "dose.done", "加料结束：加了 " + f1s(d.dosed_ml) + " mL" + (d.note.empty() ? std::string() : "（" + d.note + "）"));
-        seen_dose_[c] = d.active;
-    }
 }
 
 void CoreApp::check_tune_done(double t) {
@@ -266,7 +209,7 @@ void CoreApp::check_tune_done(double t) {
             if (ch_[c].rec->active()) {
                 ch_[c].rec->event(t - ch_[c].rec_t0, "整定", ts.result->summary);
             }
-            log_event(c, "core", "", "tune.done", "自整定完成：" + ts.result->summary);
+            note_event(c, "core", "", "tune.done", {ts.result->summary});
         }
     }
 }
@@ -328,7 +271,7 @@ void CoreApp::record(double t) {
         if (!active && ch.was_active) {
             if (ch.last_step >= 0) ch.rec->step(ch.last_step + 1, "第 " + std::to_string(ch.last_step + 1) + " 步", ch.step_t0, rt, q.state == SeqState::Done ? "完成" : q.state == SeqState::Faulted ? "中断" : "结束");
             ch.rec->event(rt, "操作", "这一炉结束");
-            log_event(c, "core", "", "run.end", "这一炉结束记录：" + ch.run_name);
+            note_event(c, "core", "", "run.end", {ch.run_name});
             ch.rec->end();
         }
         ch.was_active = active;
@@ -877,7 +820,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                     const std::string old = settings_.device_name;
                     settings_.device_name = name;
                     if (!settings_.save(dir_)) { settings_.device_name = old; r = fail("设置存不了盘"); }
-                    else { r["name"] = name; if (name != old) log_event(-1, ev_src, ev_who, "sys.set_name", "设备名称改为「" + name + "」（原来是「" + old + "」）"); }
+                    else { r["name"] = name; if (name != old) note_event(-1, ev_src, ev_who, "sys.set_name", {name, old}); }
                 }
             }
             else if (cmd == "sys.cert.regen") {
@@ -1066,55 +1009,12 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 }
             }
             else r = fail(compose("不认识的命令：{0}", {val(cmd)}));
-            // ── 记事件日志：做成了的、会改东西的命令，记一笔「谁、什么时候、做了什么」 ──
+            // ── 记事件日志：做成了的、会改东西的命令，记一笔「谁、什么时候、做了什么」（话怎么写见 core_events.cpp）──
             if (r.value("ok", false)) {
-                std::string text;
-                const std::string kind = cmd;
-                auto num_or = [&](const char* k, double d) { return q.contains(k) && q[k].is_number() ? q[k].get<double>() : d; };
-                if (cmd == "temp.start") {
-                    const Target tg = target_from(q);
-                    text = std::string(q.value("mode", "reactor") == "jacket" ? "开始夹套控温" : "开始釜内控温") + "，目标 " + f1s(tg.value) + " ℃" +
-                           (tg.arrive == Arrive::Rate ? "，按 " + f1s(tg.rate_k_per_min) + " K/min" : tg.arrive == Arrive::Duration ? "，" + f1s(tg.duration_min) + " min 内到" : std::string());
-                }
-                else if (cmd == "temp.reflux") text = "开始蒸回流，夹套比釜内高 " + f1s(num_or("delta_k", 8.0)) + " K";
-                else if (cmd == "temp.profile") text = "开始结晶曲线（" + std::to_string(ch_[c].manual_profile.size()) + " 段）";
-                else if (cmd == "temp.setpoint") text = "目标改为 " + f1s(num_or("target", 0.0)) + " ℃";
-                else if (cmd == "temp.stop" && was_running) text = "停止控温";
-                else if (cmd == "stir.set") text = num_or("rpm", 0.0) > 0 ? "搅拌设为 " + f0s(num_or("rpm", 0.0)) + " rpm" : "停止搅拌";
-                else if (cmd == "dose.start") { const DoseStatus d = aux_->snapshot().dose[c]; text = "手动加料：泵 " + std::to_string(d.pump) + "，" + f1s(d.target_ml) + " mL"; }
-                else if (cmd == "dose.stop" && was_dosing) text = "停止加料";
-                else if (cmd == "seq.load") text = "装入序列（" + std::to_string(ch_[c].seq->steps().size()) + " 步）";
-                else if (cmd == "seq.start") text = "开始序列「" + q.value("name", std::string("未命名序列")) + "」（" + std::to_string(ch_[c].seq->steps().size()) + " 步）";
-                else if (cmd == "seq.pause") text = "暂停序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
-                else if (cmd == "seq.resume") text = "继续序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
-                else if (cmd == "seq.end" && (seq_busy || ss == SeqState::Done)) text = "结束序列";
-                else if (cmd == "seq.confirm" && ss == SeqState::WaitingConfirm) text = "确认继续（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
-                else if (cmd == "mark.add") text = "时间标记：" + ch_[c].marks.back().text;
-                else if (cmd == "lamp.set") text = ch_[c].lamp ? "开照明" : "关照明";
-                else if (cmd == "limits.set") { const SafetyLimits L = station_->limits(c); text = "安全限值改为：Tr " + f1s(L.tr_min) + " … " + f1s(L.tr_max) + " ℃，变温速率上限 " + f1s(L.rate_max_k_per_min) + " K/min"; }
-                else if (cmd == "tune.start") text = "开始 PID 自整定";
-                else if (cmd == "tune.stop") text = "中止 PID 自整定";
-                else if (cmd == "gains.set") text = "改了增益表";
-                else if (cmd == "gains.reload") text = "从盘上重读增益表";
-                else if (cmd == "recipe.save") text = "存配方「" + q.value("name", std::string()) + "」";
-                else if (cmd == "recipe.delete") text = "删配方「" + q.value("name", std::string()) + "」";
-                else if (cmd == "profile.set") text = "改手动结晶曲线（" + std::to_string(ch_[c].manual_profile.size()) + " 段）";
-                else if (cmd == "ports.apply") text = "按自动检测的结果改了设备串口";
-                else if (cmd == "sys.cert.regen") text = "重新生成了设备证书";
-                else if (cmd == "runs.export") text = "导出 " + std::to_string(r.value("exported", 0)) + " 炉记录";
-                else if (cmd == "export.copy") text = "导出目录拷到了 " + r.value("to", std::string());
-                if (!text.empty()) {
-                    // 带通道的命令记到那个通道上；gains.* 不带 ch 时是整机的事
-                    const bool per_ch = q.contains("ch") || needs_ch;
-                    log_event(per_ch && c >= 0 && c < 2 ? c : -1, ev_src, ev_who, kind, text);
-                }
-                if (cmd == "settings.set" && settings_.tcp.allow_remote_control != was_remote_ok)
-                    log_event(-1, ev_src, ev_who, "remote.allow", settings_.tcp.allow_remote_control ? "打开了「允许远程控制」：PC 可以下命令了" : "关掉了「允许远程控制」：PC 只能看");
-                else if (cmd == "settings.set") {
-                    std::string keys;
-                    for (auto it = q.begin(); it != q.end(); ++it) if (it.key() != "cmd" && it.key() != "id") keys += (keys.empty() ? "" : "、") + it.key();
-                    log_event(-1, ev_src, ev_who, "settings.set", "改了设置：" + keys);
-                }
+                CmdCtx x;
+                x.was_running = was_running; x.was_dosing = was_dosing; x.seq_busy = seq_busy; x.needs_ch = needs_ch;
+                x.was_remote_ok = was_remote_ok; x.ss = ss;
+                log_command(cmd, q, r, c, x, ev_src, ev_who);
             }
         }
     } catch (const std::exception& e) {

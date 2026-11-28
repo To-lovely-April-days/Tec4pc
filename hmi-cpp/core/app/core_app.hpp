@@ -108,6 +108,11 @@ private:
     // ch0：0 / 1 是通道，−1 是整机。source：touch / pc / core；who：PC 的名字或地址
     void log_event(int ch0, const std::string& source, const std::string& who, const std::string& kind, const std::string& text,
                    int alarm_id = 0, const std::string& alarm_key = std::string());
+    // 几种固定说法的事件（一炉开始 / 结束、自整定完成、改名）：话怎么写在 core_events.cpp 里
+    void note_event(int ch0, const std::string& source, const std::string& who, const std::string& kind, const std::vector<std::string>& args);
+    // 一条做成了的命令记进事件日志。CmdCtx 是下命令之前的样子（本来就没在做的「停」不记）
+    struct CmdCtx { bool was_running = false, was_dosing = false, seq_busy = false, needs_ch = false, was_remote_ok = true; SeqState ss = SeqState::Idle; };
+    void log_command(const std::string& cmd, const nlohmann::json& q, const nlohmann::json& r, int c, const CmdCtx& x, const std::string& src, const std::string& who);
     // 把 Station 攒下的报警变化存盘、记事件（报出来、情况没了记成核心的事；确认记成 source / who 的事）
     void drain_alarms(const std::string& source = "core", const std::string& who = std::string());
     // 每一拍比一比序列和加料的状态，变了就记一条（换步、做完、出错、等人确认、加料开始 / 结束）
