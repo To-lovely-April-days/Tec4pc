@@ -55,11 +55,19 @@ struct SafetyLimits {
     double tc_max = 45.0;                    // 冷媒（冷水机冷却水）温度上限：正在用 TEC 制冷时水温超过它，热排不出去，停控并报警           // 需要釜内读数的控温方式下，釜内连续这么久读不到就停控
 };
 
-// 一条报警。触发后一直留着，直到操作人确认（设计稿「安全联锁」弹窗的「复位（确认）」）
+// 一条报警。触发后一直留着，直到操作人确认（设计稿「安全联锁」弹窗的「复位（确认）」）。
+//
+// 每条报警有一个稳定的 key（照 PR8 加氢仪的写法：ot:1 = 通道 1 釜内超温），说的是「哪一种情况」；
+// id 说的是「这一次」。同一个 key 可以先后报好几次，每次一个新 id。PC 认报警靠 key，不靠中文那句话——
+// 那句话会改措辞、会带实测值。全部 key 见 docs/通信协议.md 的「报警的 key」一节。
+//
+// 报警有两件事各自了结：情况没了（cleared：读数回到限值以内）和人确认过了（acked）。
+// 两件都了结才算「过去了」（active = false）。触摸屏的弹窗只看 acked，和原来一样
 struct Alarm {
     int id = 0;
-    double t = 0;
-    int ch = 0;
+    double t = 0;           // 控制核心的时间（开机以来的秒数）。重启前报的那些按墙上的钟折算过来，可能是负的
+    int ch = 0;             // 0 / 1；−1 = 整机（比如温控器整个读不到）
+    std::string key;        // 稳定的键：ot:1、ut:2、ot:tj:1、sensor:tr:1、comm:rd105 …
     std::string title;      // 填好数的中文，如「Tr 超过上限 180.0 ℃（实测 180.6 ℃）」。记录和日志用这一份
     // 同一句话的「原句 + 数」两件：触摸屏换了别的语言时，界面拿原句去查词表，再把数填回去。
     // 核心自己不认得语言，只负责把原句和数分开交出去
@@ -67,7 +75,15 @@ struct Alarm {
     std::vector<std::string> args;
     std::string action;     // 安全层做了什么，如「停止控温，搅拌保持」
     bool acked = false;
+    bool cleared = false;   // 触发它的那个情况已经没了（读数回到限值以内、通信恢复了）
+    double raised_wall = 0, cleared_wall = 0, ack_wall = 0;   // 墙上的钟（1970 年起的秒数）；0 = 还没有
+    std::string ack_by;     // 谁确认的：touch（触摸屏）/ pc:名字或地址
+    bool active() const { return !acked || !cleared; }
 };
+
+// 报警的一次变化（报出来 / 情况没了 / 被确认），核心拿去存盘、记事件日志
+enum class AlarmOp { Raise, Clear, Ack };
+struct AlarmChange { AlarmOp op; Alarm alarm; };
 
 struct StationEvent { double t; int ch; std::string text; };   // ch：0 / 1；−1 = 整机
 
@@ -86,7 +102,14 @@ public:
     void set_limits(int ch, const SafetyLimits& lim);
     SafetyLimits limits(int ch) const;
     std::vector<Alarm> alarms() const;          // 还没确认的在前
-    void ack_alarm(int id);                      // id < 0 = 全部确认
+    // id < 0 = 全部确认。by：谁确认的（存进报警记录）。返回这一下真的被确认了的那几条的 id（已经确认过的不算）
+    std::vector<int> ack_alarm(int id, const std::string& by = std::string());
+    // 报警的变化（报出来、情况没了、被确认），按发生的顺序。核心每一拍取走一次去存盘
+    std::vector<AlarmChange> take_alarm_changes();
+    // 开机时把存盘的报警放回来（还没了结的 + 最近的一些），id 从 next_id 接着往下发
+    void restore_alarms(const std::vector<Alarm>& list, int next_id);
+    // 墙上的钟。测试里换成假的
+    std::function<double()> wall_clock;
     void set_setpoint(int ch, double setpoint);
     void stop(int ch);
     StationSnapshot snapshot() const;
@@ -103,9 +126,15 @@ private:
     void stop_locked(int ch, const std::string& why);
     void started_locked(int ch, const char* what);
     void check_safety(int ch, double t, const ReactorReadings& r);
-    void trip(int ch, double t, const std::string& title_t, const std::vector<std::string>& args = {});
+    void trip(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args = {});
+    void raise_locked(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action);
+    void check_cleared(bool ok, const ReactorReadings& r);
+    double wall() const;
     SafetyLimits lim_[2];
     std::vector<Alarm> alarms_;
+    std::vector<AlarmChange> alarm_changes_;
+    // 釜内温度最近 60 s 的读数，不管在不在控温都记：变温速率那条报警「情况没了没有」要靠它判断
+    std::deque<std::pair<double, double>> rate_hist_[2];
     int next_alarm_ = 1;
     double tr_missing_since_[2] = {-1, -1};
     std::deque<std::pair<double, double>> tr_hist_[2];

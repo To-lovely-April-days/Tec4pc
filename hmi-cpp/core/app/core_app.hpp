@@ -8,6 +8,9 @@
 #pragma once
 #include <map>
 #include "port_scan.hpp"
+#include "../../third_party/nlohmann/json.hpp"
+#include "../data/alarm_store.hpp"
+#include "../data/event_log.hpp"
 #include "../data/run_recorder.hpp"
 #include "../data/store.hpp"
 #include "../sequence/sequence.hpp"
@@ -32,7 +35,8 @@ public:
     ~CoreApp();
     void tick();
     // remote = true：命令是从 TCP 来的（PC）。设置里关了「允许远程控制」时，远程只能看、不能下会改变设备状态的命令
-    // from = 这一行是谁发来的（PC 的地址）。本机界面不用填。
+    // from = 这一行是谁发来的（PC 的地址）。本机界面不用填；主程序自己下的（退出前停机那几条）填 "core"，
+    // 事件日志里记成「核心自己做的」，不记成有人在触摸屏上点的。
     // 记它是为了顶栏那块「PC 控制中 · 谁」的牌子：现场要一眼看出炉子这会儿听谁的（用户 2026-11-29）
     std::string handle(const std::string& line, bool remote, const std::string& from = std::string());
     double period_s() const { return cfg_[0].inner_period_s; }
@@ -100,6 +104,17 @@ private:
 
     void record(double t);
     void begin_run(int ch, const std::string& name, double t);
+    // ── 事件日志（events 命令）和报警存盘 ──
+    // ch0：0 / 1 是通道，−1 是整机。source：touch / pc / core；who：PC 的名字或地址
+    void log_event(int ch0, const std::string& source, const std::string& who, const std::string& kind, const std::string& text,
+                   int alarm_id = 0, const std::string& alarm_key = std::string());
+    // 把 Station 攒下的报警变化存盘、记事件（报出来、情况没了记成核心的事；确认记成 source / who 的事）
+    void drain_alarms(const std::string& source = "core", const std::string& who = std::string());
+    // 每一拍比一比序列和加料的状态，变了就记一条（换步、做完、出错、等人确认、加料开始 / 结束）
+    void watch_changes();
+    std::string who_of(bool remote, const std::string& from) const;     // 要拿着 m_ 调
+    // 不拿核心那把大锁的几条只读命令：读文件、翻日志可能要好一会儿，不能挡着节拍线程
+    bool handle_unlocked(const std::string& cmd, const nlohmann::json& q, nlohmann::json& r);
     ChannelConfig make_channel_cfg(int ch) const;
     void check_tune_done(double t);
     std::string state_json();
@@ -123,6 +138,11 @@ private:
     std::unique_ptr<AuxRunner> aux_;
     Chan ch_[2];
     std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
+    std::unique_ptr<EventLog> events_;
+    std::unique_ptr<AlarmStore> alarm_store_;
+    SeqState seen_seq_[2] = {SeqState::Idle, SeqState::Idle};     // 上一拍看到的序列状态、第几步、在不在加料
+    int seen_step_[2] = {-1, -1};
+    bool seen_dose_[2] = {false, false};
     std::mutex m_;            // 护着序列、记录、设置；Station 和 AuxRunner 自己有锁
     long k_ = 0;
 };

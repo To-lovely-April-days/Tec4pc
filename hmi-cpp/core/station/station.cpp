@@ -1,4 +1,6 @@
 #include "station.hpp"
+#include "../util/clock_text.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -84,10 +86,37 @@ std::vector<Alarm> Station::alarms() const {
     return out;
 }
 
-void Station::ack_alarm(int id) {
+std::vector<int> Station::ack_alarm(int id, const std::string& by) {
     std::lock_guard<std::mutex> g(m_);
-    for (auto& a : alarms_) if (id < 0 || a.id == id) a.acked = true;
+    std::vector<int> done;
+    const double w = wall();
+    for (auto& a : alarms_) if ((id < 0 || a.id == id) && !a.acked) {
+        a.acked = true; a.ack_wall = w; a.ack_by = by;
+        alarm_changes_.push_back({AlarmOp::Ack, a});
+        done.push_back(a.id);
+    }
+    return done;
 }
+
+std::vector<AlarmChange> Station::take_alarm_changes() {
+    std::lock_guard<std::mutex> g(m_);
+    std::vector<AlarmChange> out;
+    out.swap(alarm_changes_);
+    return out;
+}
+
+void Station::restore_alarms(const std::vector<Alarm>& list, int next_id) {
+    std::lock_guard<std::mutex> g(m_);
+    const double w = wall();
+    alarms_ = list;
+    // 重启以前报的：核心的时间从 0 重新数了，按墙上的钟折算成「现在的核心时间」往前推多少秒，
+    // 界面拿「现在 − (核心现在 − 报警那一刻)」算钟点，照样对得上
+    for (auto& a : alarms_) a.t = snap_.t - std::max(0.0, w - a.raised_wall);
+    next_alarm_ = std::max(next_alarm_, next_id);
+    for (auto& a : alarms_) next_alarm_ = std::max(next_alarm_, a.id + 1);
+}
+
+double Station::wall() const { return wall_clock ? wall_clock() : wall_now(); }
 
 static std::string f1(double v) { char b[32]; std::snprintf(b, sizeof b, "%.1f", v); return b; }
 
@@ -104,14 +133,59 @@ static std::string fill(const std::string& tmpl, const std::vector<std::string>&
 
 // 报警的话分成「原句 + 数」两件交出去：屏上换了语言，界面按原句查词表、把数填回去。
 // 不这么分的话，拼好的整句对不上任何一条词条，德语界面上也只能看见一句中文
-void Station::trip(int ch, double t, const std::string& title_t, const std::vector<std::string>& args) {
+void Station::trip(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args) {
+    raise_locked(ch, t, key, title_t, args, "停止控温，搅拌保持");
+    stop_locked(ch, "安全联锁：" + alarms_.back().title);
+}
+
+void Station::raise_locked(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action) {
     Alarm a;
-    a.id = next_alarm_++; a.t = t; a.ch = ch;
+    a.id = next_alarm_++; a.t = t; a.ch = ch; a.key = key;
     a.title_t = title_t; a.args = args; a.title = fill(title_t, args);
-    a.action = "停止控温，搅拌保持";
+    a.action = action;
+    a.raised_wall = wall();
     alarms_.push_back(a);
-    if (alarms_.size() > 200) alarms_.erase(alarms_.begin());
-    stop_locked(ch, "安全联锁：" + a.title);
+    alarm_changes_.push_back({AlarmOp::Raise, a});
+    // 内存里最多留 200 条（全部的在盘上，见 core/data/alarm_store）。先丢最早的、已经了结的那些；
+    // 没了结的不丢——丢了弹窗就再也叫不出来了
+    if (alarms_.size() > 200) {
+        auto it = alarms_.begin();
+        while (it != alarms_.end() && it->active()) ++it;
+        alarms_.erase(it != alarms_.end() ? it : alarms_.begin());
+    }
+}
+
+// 报警的「情况没了」：读数回到限值以内（温度留 0.5 K 的余量，免得读数在限值上下抖，一会儿没了一会儿又有）、
+// 读数又有了、通信恢复了。只记一次，之后不再变回去——同样的情况再出现是另一条新报警
+void Station::check_cleared(bool ok, const ReactorReadings& r) {
+    const double w = wall();
+    for (auto& a : alarms_) {
+        if (a.cleared) continue;
+        bool gone = false;
+        if (a.key == "comm:rd105") gone = ok;
+        else if (ok && a.ch >= 0 && a.ch < 2) {
+            const int c = a.ch;
+            const std::string n = std::to_string(c + 1);
+            const SafetyLimits& L = lim_[c];
+            const auto& tr = r.tr[c];
+            const double tj = r.tj[c];
+            if (a.key == "ot:" + n) gone = tr && *tr <= L.tr_max - 0.5;
+            else if (a.key == "ut:" + n) gone = tr && *tr >= L.tr_min + 0.5;
+            else if (a.key == "ot:tj:" + n) gone = !std::isnan(tj) && tj <= L.tj_max - 0.5;
+            else if (a.key == "ut:tj:" + n) gone = !std::isnan(tj) && tj >= L.tj_min + 0.5;
+            else if (a.key == "sensor:tr:" + n) gone = tr.has_value();
+            else if (a.key == "coolant:" + n) gone = r.coolant_c && *r.coolant_c <= L.tc_max - 0.5;
+            else if (a.key == "rate:" + n) {
+                const auto& h = rate_hist_[c];
+                if (L.rate_max_k_per_min <= 0) gone = true;
+                else if (h.size() >= 2 && h.back().first - h.front().first >= 30.0) {
+                    const double rate = (h.back().second - h.front().second) / (h.back().first - h.front().first) * 60.0;
+                    gone = std::fabs(rate) <= L.rate_max_k_per_min;
+                }
+            }
+        }
+        if (gone) { a.cleared = true; a.cleared_wall = w; alarm_changes_.push_back({AlarmOp::Clear, a}); }
+    }
 }
 
 // 安全层：和控温算法分开，只看读数和限值。算法出了错、目标给错了，这一层照样拦得住。
@@ -123,25 +197,25 @@ void Station::check_safety(int ch, double t, const ReactorReadings& r) {
     const double tj = r.tj[ch];
     // 冷媒过热只在这一路正用 TEC 制冷时才算数：加热棒升温用不着冷却水，水温高低和它没关系
     if (r.coolant_c && *r.coolant_c > L.tc_max && snap_.ch[ch].side == HeatSide::Tec && snap_.ch[ch].output_on && snap_.ch[ch].duty > 0)
-        return trip(ch, t, "冷媒温度过高 {0} ℃（上限 {1} ℃，TEC 的热排不出去）", {f1(*r.coolant_c), f1(L.tc_max)});
-    if (tj > L.tj_max) return trip(ch, t, "Tj 超过上限 {0} ℃（实测 {1} ℃）", {f1(L.tj_max), f1(tj)});
-    if (tj < L.tj_min) return trip(ch, t, "Tj 低于下限 {0} ℃（实测 {1} ℃）", {f1(L.tj_min), f1(tj)});
+        return trip(ch, t, "coolant:" + std::to_string(ch + 1), "冷媒温度过高 {0} ℃（上限 {1} ℃，TEC 的热排不出去）", {f1(*r.coolant_c), f1(L.tc_max)});
+    if (tj > L.tj_max) return trip(ch, t, "ot:tj:" + std::to_string(ch + 1), "Tj 超过上限 {0} ℃（实测 {1} ℃）", {f1(L.tj_max), f1(tj)});
+    if (tj < L.tj_min) return trip(ch, t, "ut:tj:" + std::to_string(ch + 1), "Tj 低于下限 {0} ℃（实测 {1} ℃）", {f1(L.tj_min), f1(tj)});
     if (r.tr[ch]) {
         const double tr = *r.tr[ch];
         tr_missing_since_[ch] = -1;
-        if (tr > L.tr_max) return trip(ch, t, "Tr 超过上限 {0} ℃（实测 {1} ℃）", {f1(L.tr_max), f1(tr)});
-        if (tr < L.tr_min) return trip(ch, t, "Tr 低于下限 {0} ℃（实测 {1} ℃）", {f1(L.tr_min), f1(tr)});
+        if (tr > L.tr_max) return trip(ch, t, "ot:" + std::to_string(ch + 1), "Tr 超过上限 {0} ℃（实测 {1} ℃）", {f1(L.tr_max), f1(tr)});
+        if (tr < L.tr_min) return trip(ch, t, "ut:" + std::to_string(ch + 1), "Tr 低于下限 {0} ℃（实测 {1} ℃）", {f1(L.tr_min), f1(tr)});
         auto& hst = tr_hist_[ch];
         hst.push_back({t, tr});
         while (hst.front().first < t - 60.0) hst.pop_front();
         if (ctl_on && L.rate_max_k_per_min > 0 && t - hst.front().first >= 30.0) {      // 至少攒够 30 s 才算，免得一两个读数的抖动就跳
             const double rate = (tr - hst.front().second) / (t - hst.front().first) * 60.0;
-            if (std::fabs(rate) > L.rate_max_k_per_min) return trip(ch, t, "釜内变温速率超过上限 {0} K/min（实测 {1} K/min）", {f1(L.rate_max_k_per_min), f1(rate)});
+            if (std::fabs(rate) > L.rate_max_k_per_min) return trip(ch, t, "rate:" + std::to_string(ch + 1), "釜内变温速率超过上限 {0} K/min（实测 {1} K/min）", {f1(L.rate_max_k_per_min), f1(rate)});
         }
     } else if (ctl_on && ctl_[ch].mode() != ControlMode::Jacket) {
         // 釜内控温、蒸回流、结晶都要釜内读数；夹套控温与自整定（允许空釜整内环）不要
         if (tr_missing_since_[ch] < 0) tr_missing_since_[ch] = t;
-        else if (t - tr_missing_since_[ch] >= L.tr_lost_grace_s) return trip(ch, t, "釜内温度连续 {0} s 读不到", {f1(L.tr_lost_grace_s)});
+        else if (t - tr_missing_since_[ch] >= L.tr_lost_grace_s) return trip(ch, t, "sensor:tr:" + std::to_string(ch + 1), "釜内温度连续 {0} s 读不到", {f1(L.tr_lost_grace_s)});
     }
 }
 
@@ -189,11 +263,22 @@ void Station::step() {
         ok = false;
         fails_++;
         snap_.problem = std::string("读不到温控器：") + e.what();
-        if (fails_ == max_comm_failures)
+        if (fails_ == max_comm_failures) {
+            // 读不到温度还继续出力是不能接受的：停控。真有通道被这一下停掉，就报一条整机的报警——
+            // 原来只记一条事件，屏上看着就是「控温自己停了」，人不知道为什么（两个通道都闲着时不报，免得一开机没接线就弹窗）
+            const bool was = ctl_[0].running() || ctl_[1].running() || tuner_[0].active() || tuner_[1].active();
             for (int ch = 0; ch < 2; ch++) stop_locked(ch, "连续读不到温控器，已停止控温");
+            if (was) raise_locked(-1, t, "comm:rd105", "温控器连续 {0} s 读不到，已停止控温", {f1(max_comm_failures * cfg_[0].inner_period_s)}, "停止控温，搅拌保持");
+        }
     }
     snap_.comm_ok = ok;
     if (ok) { snap_.problem = r.problem; snap_.board_c = r.board_c; snap_.coolant_c = r.coolant_c; }
+    for (int ch = 0; ch < 2; ch++) {
+        auto& h = rate_hist_[ch];
+        if (ok && r.tr[ch]) { h.push_back({t, *r.tr[ch]}); while (h.front().first < t - 60.0) h.pop_front(); }
+        else h.clear();       // 断过一下就从头攒，别拿隔着空档的两点算斜率
+    }
+    check_cleared(ok, r);
     bool valve = false, chiller = false;
     for (int ch = 0; ch < 2; ch++) {
         ChannelSnapshot& s = snap_.ch[ch];

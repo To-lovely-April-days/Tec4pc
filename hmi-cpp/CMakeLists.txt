@@ -57,6 +57,9 @@ add_library(tec_core_lib STATIC
   core/data/run_recorder.cpp
   core/data/store.cpp
   core/data/drives.cpp
+  core/data/event_log.cpp
+  core/data/alarm_store.cpp
+  core/data/run_files.cpp
   core/sim/sim_hardware.cpp
   core/app/core_app.cpp
   net/tcp_server.cpp
@@ -209,6 +212,11 @@ add_test(NAME golden_channel COMMAND golden_channel ${CMAKE_CURRENT_SOURCE_DIR}/
 add_executable(test_core_app tests/test_core_app.cpp)
 target_link_libraries(test_core_app PRIVATE tec_core_lib)
 add_test(NAME test_core_app COMMAND test_core_app ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
+
+# PC 端（HTLab Helm）要靠的：记录文件下载、事件日志、报警存盘和稳定 key、设备名称。测试里要算 SHA-256 核对，直接连 mbedtls
+add_executable(test_device_gaps tests/test_device_gaps.cpp)
+target_link_libraries(test_device_gaps PRIVATE tec_core_lib mbedtls)
+add_test(NAME test_device_gaps COMMAND test_device_gaps ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
 
 add_executable(test_easymax tests/test_easymax.cpp)
 target_link_libraries(test_easymax PRIVATE tec_core_lib)

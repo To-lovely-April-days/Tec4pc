@@ -1,12 +1,15 @@
 #include "core_app.hpp"
 #include "../../third_party/nlohmann/json.hpp"
 #include "../data/drives.hpp"
+#include "../data/run_files.hpp"
+#include "../util/clock_text.hpp"
 #include "../util/text_error.hpp"
 #include <algorithm>
 #include <fstream>
 #include <filesystem>
 #include <ctime>
 #include <limits>
+#include <optional>
 #include <cmath>
 #include <set>
 
@@ -49,7 +52,64 @@ Target target_from(const json& j) {
 }
 
 // 只看不改的命令。别的命令都会改变设备或存盘的状态，远程控制关着的时候 PC 不许下
-const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "hello"};
+// runs.files / runs.read / events 也在这里：PC 把记录拿走、看事件日志，不会改变设备的任何状态，
+// 关了「允许远程控制」照样给（PC 那边的数据归档靠它们）
+const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "runs.files", "runs.read", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "hello"};
+
+// PC 那边按这张表判断「这台设备的核心认不认得这几条命令」，老版本的核心没有这一项
+const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "tls1.2"};
+
+std::string f1s(double v) { char b[32]; std::snprintf(b, sizeof b, "%.1f", v); return b; }
+std::string f0s(double v) { char b[32]; std::snprintf(b, sizeof b, "%.0f", v); return b; }
+
+const char* step_kind_name(StepKind k) {
+    switch (k) {
+        case StepKind::Reactor: return "釜内温度"; case StepKind::Jacket: return "夹套温度"; case StepKind::Reflux: return "蒸回流";
+        case StepKind::Crystal: return "结晶"; case StepKind::Stir: return "搅拌转速"; case StepKind::Wait: return "等待";
+        case StepKind::Dose: return "加料"; default: return "暂停确认";
+    }
+}
+
+// 一条报警交给外面的样子。触摸屏用的那几样（id t ch title title_t args action acked）原样保留；
+// 新加的是 PC 要的：稳定的 key、了结没有、几点报的 / 几点没的 / 几点谁确认的。
+// t 是核心的时间：盘上读回来的历史没有这一项，按墙上的钟折算（now_t − (now_wall − 报出来那一刻)）
+json alarm_json(const Alarm& al, double now_t, double now_wall, bool from_disk) {
+    auto iso = [](double w) { return w > 0 ? json(iso_local(w)) : json(nullptr); };
+    const double t = from_disk ? now_t - std::max(0.0, now_wall - al.raised_wall) : al.t;
+    return {{"id", al.id}, {"t", t}, {"ch", al.ch >= 0 ? al.ch + 1 : 0}, {"key", al.key},
+            {"title", al.title}, {"title_t", al.title_t}, {"args", al.args}, {"action", al.action},
+            {"acked", al.acked}, {"cleared", al.cleared}, {"active", al.active()},
+            {"raised_t", iso(al.raised_wall)}, {"cleared_t", al.cleared ? iso(al.cleared_wall) : json(nullptr)},
+            {"ack_t", al.acked ? iso(al.ack_wall) : json(nullptr)},
+            {"ack_by", al.acked && !al.ack_by.empty() ? json(al.ack_by) : json(nullptr)}};
+}
+
+// 设备名称：去掉两头的空白（含全角空格），不许空、不许控制字符，最多 32 个字
+bool clean_device_name(std::string in, std::string& out, std::string& why) {
+    auto is_space_at = [&](size_t i, size_t& n) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { n = 1; return true; }
+        if (i + 2 < in.size() && c == 0xE3 && static_cast<unsigned char>(in[i + 1]) == 0x80 && static_cast<unsigned char>(in[i + 2]) == 0x80) { n = 3; return true; }
+        return false;
+    };
+    size_t n = 0;
+    while (!in.empty() && is_space_at(0, n)) in.erase(0, n);
+    for (;;) {
+        bool cut = false;
+        if (!in.empty() && (in.back() == ' ' || in.back() == '\t' || in.back() == '\r' || in.back() == '\n')) { in.pop_back(); cut = true; }
+        else if (in.size() >= 3 && in.compare(in.size() - 3, 3, "\xE3\x80\x80") == 0) { in.resize(in.size() - 3); cut = true; }
+        if (!cut) break;
+    }
+    if (in.empty()) { why = "设备名称不能是空的"; return false; }
+    size_t chars = 0;
+    for (unsigned char c : in) {
+        if (c < 0x20 || c == 0x7F) { why = "设备名称里不能有控制字符"; return false; }
+        if ((c & 0xC0) != 0x80) chars++;
+    }
+    if (chars > AppSettings::kDeviceNameMax) { why = "设备名称最多 32 个字"; return false; }
+    out = in;
+    return true;
+}
 
 std::string now_stamp_short() {
     const std::time_t w = std::time(nullptr);
@@ -102,6 +162,11 @@ CoreApp::CoreApp(ReactorHardware& hw, AuxHardware& aux, const std::string& data_
     cfg_[1] = make_channel_cfg(1);
     station_ = std::make_unique<Station>(hw, table_[0], table_[1], cfg_[0], cfg_[1]);
     aux_ = std::make_unique<AuxRunner>(aux, settings_.aux);
+    // 事件日志和报警记录：盘上的读回来。没了结的报警（没确认、或者情况还在）重启以后还要摆出来，
+    // id 接着上次的往下发，PC 那边按 id 认的东西不会乱
+    events_ = std::make_unique<EventLog>(data_dir);
+    alarm_store_ = std::make_unique<AlarmStore>(data_dir);
+    station_->restore_alarms(alarm_store_->recent(200), alarm_store_->max_id() + 1);
     for (int c = 0; c < 2; c++) {
         station_->set_limits(c, settings_.limits[c]);
         ch_[c].ops = std::make_unique<StationChannelOps>(*station_, *aux_, c);
@@ -121,6 +186,59 @@ void CoreApp::begin_run(int ch, const std::string& name, double t) {
     c.run_name = name;
     c.rec->begin(name, ch + 1);
     c.rec_t0 = t; c.last_step = -1; c.step_t0 = 0;
+    if (c.rec->active()) log_event(ch, "core", "", "run.begin", "这一炉开始记录：" + name);
+}
+
+std::string CoreApp::who_of(bool remote, const std::string& from) const {
+    if (!remote) return std::string();
+    auto it = pc_names_.find(from);
+    return it != pc_names_.end() && !it->second.empty() ? it->second : from;
+}
+
+void CoreApp::log_event(int ch0, const std::string& source, const std::string& who, const std::string& kind, const std::string& text, int alarm_id, const std::string& alarm_key) {
+    if (!events_) return;
+    EventRec e;
+    e.ch = ch0 >= 0 && ch0 < 2 ? ch0 + 1 : 0;
+    e.source = source; e.who = who; e.kind = kind; e.text = text;
+    if (ch0 >= 0 && ch0 < 2 && ch_[ch0].rec && ch_[ch0].rec->active()) e.run = ch_[ch0].rec->id();
+    e.alarm_id = alarm_id; e.alarm_key = alarm_key;
+    events_->add(e);
+}
+
+void CoreApp::drain_alarms(const std::string& source, const std::string& who) {
+    for (const AlarmChange& c : station_->take_alarm_changes()) {
+        alarm_store_->record(c);
+        const Alarm& a = c.alarm;
+        if (c.op == AlarmOp::Raise) log_event(a.ch, "core", "", "alarm.raised", a.title, a.id, a.key);
+        else if (c.op == AlarmOp::Clear) log_event(a.ch, "core", "", "alarm.cleared", "报警的情况已经没了：" + a.title, a.id, a.key);
+        else log_event(a.ch, source, who, "alarm.ack", "确认报警：" + a.title, a.id, a.key);
+    }
+}
+
+void CoreApp::watch_changes() {
+    const AuxSnapshot a = aux_->snapshot();
+    for (int c = 0; c < 2; c++) {
+        const SeqStatus q = ch_[c].seq->status();
+        const SeqState prev = seen_seq_[c];
+        const bool live = q.state == SeqState::Running || q.state == SeqState::WaitingConfirm;
+        const bool was_live = prev == SeqState::Running || prev == SeqState::WaitingConfirm || prev == SeqState::Paused;
+        const auto& steps = ch_[c].seq->steps();
+        if (live && (!was_live || q.index != seen_step_[c]) && q.index >= 0 && q.index < static_cast<int>(steps.size()))
+            log_event(c, "core", "", "seq.step", "进入第 " + std::to_string(q.index + 1) + " 步（" + step_kind_name(steps[q.index].kind) + "）");
+        if (q.state == SeqState::WaitingConfirm && prev != SeqState::WaitingConfirm && prev != SeqState::Paused)
+            log_event(c, "core", "", "seq.wait_confirm", "等操作人确认：" + q.note);
+        if (q.state == SeqState::Done && prev != SeqState::Done) log_event(c, "core", "", "seq.done", "序列做完了（共 " + std::to_string(q.count) + " 步），温度保持中");
+        if (q.state == SeqState::Faulted && prev != SeqState::Faulted) log_event(c, "core", "", "seq.fault", q.note);
+        seen_seq_[c] = q.state;
+        seen_step_[c] = q.index;
+        const DoseStatus& d = a.dose[c];
+        if (d.active && !seen_dose_[c])
+            log_event(c, "core", "", "dose.started", d.mode == DoseMode::PhHold ? "开始 pH 反馈加料：泵 " + std::to_string(d.pump) + "，最多 " + f1s(d.target_ml) + " mL"
+                                                                              : "开始加料：泵 " + std::to_string(d.pump) + "，" + f1s(d.target_ml) + " mL");
+        if (!d.active && seen_dose_[c])
+            log_event(c, "core", "", "dose.done", "加料结束：加了 " + f1s(d.dosed_ml) + " mL" + (d.note.empty() ? std::string() : "（" + d.note + "）"));
+        seen_dose_[c] = d.active;
+    }
 }
 
 void CoreApp::check_tune_done(double t) {
@@ -148,6 +266,7 @@ void CoreApp::check_tune_done(double t) {
             if (ch_[c].rec->active()) {
                 ch_[c].rec->event(t - ch_[c].rec_t0, "整定", ts.result->summary);
             }
+            log_event(c, "core", "", "tune.done", "自整定完成：" + ts.result->summary);
         }
     }
 }
@@ -167,6 +286,8 @@ void CoreApp::tick() {
     for (int c = 0; c < 2; c++) ch_[c].seq->tick(s.t);
     for (auto& e : station_->take_events())
         if (e.ch >= 0 && ch_[e.ch].rec->active()) ch_[e.ch].rec->event(e.t - ch_[e.ch].rec_t0, e.text.find("安全联锁") != std::string::npos ? "报警" : "设备", e.text);
+    drain_alarms();
+    watch_changes();
     if (k_ % 2 == 0) record(s.t);
     k_++;
 }
@@ -207,6 +328,7 @@ void CoreApp::record(double t) {
         if (!active && ch.was_active) {
             if (ch.last_step >= 0) ch.rec->step(ch.last_step + 1, "第 " + std::to_string(ch.last_step + 1) + " 步", ch.step_t0, rt, q.state == SeqState::Done ? "完成" : q.state == SeqState::Faulted ? "中断" : "结束");
             ch.rec->event(rt, "操作", "这一炉结束");
+            log_event(c, "core", "", "run.end", "这一炉结束记录：" + ch.run_name);
             ch.rec->end();
         }
         ch.was_active = active;
@@ -269,8 +391,85 @@ std::string CoreApp::state_json() {
 //   recipe.list   recipe.get name           recipe.save name steps[…]    recipe.delete name
 //   alarm.list    alarm.ack [id]            limits.get ch                limits.set ch tr_min tr_max rate_max_k_per_min
 //   settings.get  settings.set {…}（通信参数改了要重启控制核心才生效）
-//   runs.list     runs.export ids[…] interval_s out_dir
+//   runs.list     runs.export ids[…] interval_s [out_dir（只收本机的）]
+//   runs.files run（这一炉有哪几个记录文件、多大、SHA-256）   runs.read run file offset length（读一段，base64）
+//   events [after_id] [limit] [ch]（整机事件日志）   alarm.list [history before_id limit]（报警；history = 翻存盘的全部）
+//   sys.set_name name（设备名称；只收本机的）
+//   详细的请求 / 应答样子见 docs/通信协议.md
 //   gains.get     gains.set rows[{temp,kp,ki,kd,steady_bias,heat_ratio}…]     gains.reload（从盘上重读）。后两条要两个通道都停着才收
+// 不拿核心大锁的那几条（都是只读的）：读几兆的记录文件、算 SHA-256、翻几个月的事件日志都要些时间，
+// 拿着大锁做的话节拍线程就跟着等——炉子那几百毫秒不刷输出、不查联锁。
+// 返回 false = 不是这几条，交给下面拿锁的那一大段
+bool CoreApp::handle_unlocked(const std::string& cmd, const json& q, json& r) {
+    auto int_field = [&](const char* k, long long def, long long& out) {
+        if (!q.contains(k) || q[k].is_null()) { out = def; return true; }
+        if (!q[k].is_number_integer()) return false;
+        out = q[k].get<long long>();
+        return true;
+    };
+    // 正在记的那一炉：文件里还攒着十来行没落盘，先刷一下，PC 拿到的才是到「现在」为止的
+    auto flush_if_running = [&](const std::string& run) {
+        std::lock_guard<std::mutex> g(m_);
+        bool running = false;
+        for (auto& c : ch_) if (c.rec && c.rec->active() && c.rec->id() == run) { c.rec->flush(); running = true; }
+        return running;
+    };
+    if (cmd == "runs.files") {
+        if (!q.contains("run") || !q["run"].is_string()) { r = fail("没给炉号（run）"); return true; }
+        const std::string run = q["run"].get<std::string>();
+        const bool running = safe_component(run) && flush_if_running(run);
+        std::vector<RunFile> files;
+        std::string why;
+        if (!run_files(dir_, run, files, &why)) { r = fail(why); return true; }
+        r = {{"ok", true}, {"run", run}, {"running", running}, {"files", json::array()}};
+        for (const RunFile& f : files) r["files"].push_back({{"name", f.name}, {"kind", f.kind}, {"size", f.size}, {"sha256", f.sha256}});
+        return true;
+    }
+    if (cmd == "runs.read") {
+        if (!q.contains("run") || !q["run"].is_string()) { r = fail("没给炉号（run）"); return true; }
+        if (!q.contains("file") || !q["file"].is_string()) { r = fail("没给文件名（file）"); return true; }
+        long long offset = 0, length = 0;
+        if (!int_field("offset", 0, offset) || offset < 0) { r = fail("offset 要是不小于 0 的整数"); return true; }
+        if (!int_field("length", static_cast<long long>(kRunReadMax), length) || length < 1 || length > static_cast<long long>(kRunReadMax)) { r = fail("length 要在 1 到 262144 之间"); return true; }
+        const std::string run = q["run"].get<std::string>(), file = q["file"].get<std::string>();
+        const bool running = safe_component(run) && flush_if_running(run);
+        std::string data, why;
+        unsigned long long size = 0;
+        if (!run_read(dir_, run, file, static_cast<unsigned long long>(offset), static_cast<size_t>(length), data, size, &why)) { r = fail(why); return true; }
+        r = {{"ok", true}, {"run", run}, {"file", file}, {"offset", offset}, {"length", data.size()}, {"size", size},
+             {"eof", static_cast<unsigned long long>(offset) + data.size() >= size}, {"running", running}, {"data", base64_encode(data)}};
+        return true;
+    }
+    if (cmd == "events") {
+        long long after = 0, limit = 200, chf = 0;
+        if (!int_field("after_id", -1, after)) { r = fail("after_id 要是整数"); return true; }
+        if (!int_field("limit", 200, limit)) { r = fail("limit 要是整数"); return true; }
+        if (!int_field("ch", 0, chf) || chf < 0 || chf > 2 || (q.contains("ch") && !q["ch"].is_null() && chf == 0)) { r = fail("通道只能是 1 或 2（不给 = 全部）"); return true; }
+        limit = std::max(1LL, std::min(500LL, limit));
+        const std::optional<long long> aid = q.contains("after_id") && !q["after_id"].is_null() ? std::optional<long long>(after) : std::nullopt;
+        const EventLog::Page pg = events_->query(aid, static_cast<size_t>(limit), static_cast<int>(chf));
+        r = {{"ok", true}, {"events", json::array()}, {"last_id", pg.last_id}, {"more", pg.more}};
+        for (const EventRec& e : pg.events) {
+            json j = json::parse(EventLog::to_json_line(e), nullptr, false);
+            if (!j.is_discarded()) r["events"].push_back(j);
+        }
+        return true;
+    }
+    if (cmd == "alarm.list" && q.contains("history") && q["history"].is_boolean() && q["history"].get<bool>()) {
+        long long before = 0, limit = 100;
+        if (!int_field("before_id", 0, before) || !int_field("limit", 100, limit)) { r = fail("before_id / limit 要是整数"); return true; }
+        limit = std::max(1LL, std::min(500LL, limit));
+        bool more = false;
+        const std::vector<Alarm> list = alarm_store_->history(static_cast<int>(std::max(0LL, std::min(before, 2000000000LL))), static_cast<size_t>(limit), &more);
+        const double now_t = station_->snapshot().t, now_w = wall_now();
+        r = {{"ok", true}, {"alarms", json::array()}, {"more", more}};
+        for (const Alarm& a : list) r["alarms"].push_back(alarm_json(a, now_t, now_w, true));
+        r["next_before_id"] = more && !list.empty() ? json(list.back().id) : json(nullptr);
+        return true;
+    }
+    return false;
+}
+
 std::string CoreApp::handle(const std::string& line, bool remote, const std::string& from) {
     const json q = json::parse(line, nullptr, false);
     if (q.is_discarded() || !q.is_object()) return fail("不是一条合法的 json 命令").dump();
@@ -281,7 +480,9 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
         if (cmd == "hello") {
             std::lock_guard<std::mutex> g(m_);
             if (!from.empty()) pc_names_[from] = q.value("name", std::string());
-            r = {{"ok", true}, {"version", kVersion}};
+            r = {{"ok", true}, {"version", kVersion}, {"name", settings_.device_name}};
+            r["features"] = json::array();
+            for (const char* f : kFeatures) r["features"].push_back(f);
             if (q.contains("id")) r["id"] = q["id"];      // 和别的命令一样带回 id：PC 那边是按 id 对应答的
             return r.dump();
         }
@@ -294,12 +495,20 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
         }
         if (cmd == "state") { std::lock_guard<std::mutex> g(m_); r = json::parse(state_json()); }
         else if (remote && !settings_.tcp.allow_remote_control && !kReadOnly.count(cmd)) r = fail("触摸屏上关了「允许远程控制」，PC 只能看");
+        else if (handle_unlocked(cmd, q, r)) {}
         else {
             std::lock_guard<std::mutex> g(m_);
             const int c = q.value("ch", 1) - 1;                       // 命令里通道从 1 数
             const bool needs_ch = cmd.rfind("temp.", 0) == 0 || cmd.rfind("stir.", 0) == 0 || cmd.rfind("dose.", 0) == 0 || cmd.rfind("seq.", 0) == 0 || cmd.rfind("limits.", 0) == 0 || cmd.rfind("tune.", 0) == 0 || (q.contains("ch") && cmd.rfind("gains.", 0) == 0);
             const double t = station_->snapshot().t;
             const std::string who = remote ? "PC" : "触摸屏";
+            // 事件日志里记「谁做的」：PC 记它的名字（hello 报过的）或地址；主程序自己下的（退出前停机）记成核心
+            const std::string ev_src = remote ? "pc" : from == "core" ? "core" : "touch";
+            const std::string ev_who = who_of(remote, from);
+            // 下命令之前的样子：停控温、停加料、结束序列这几条，本来就没在做的话不记（退出时主程序挨个停一遍，不该记一串空操作）
+            const bool was_running = c >= 0 && c < 2 && (station_->snapshot().ch[c].running || station_->snapshot().ch[c].tuning);
+            const bool was_dosing = c >= 0 && c < 2 && aux_->snapshot().dose[c].active;
+            const bool was_remote_ok = settings_.tcp.allow_remote_control;
             auto note = [&](const std::string& text) { if (c >= 0 && c < 2 && ch_[c].rec->active()) ch_[c].rec->event(t - ch_[c].rec_t0, "操作", who + "：" + text); };
             const SeqState ss = needs_ch && c >= 0 && c < 2 ? ch_[c].seq->status().state : SeqState::Idle;
             // 暂停中也算序列占着这个通道：这时控温是停的，但序列还记着走到哪儿，
@@ -413,11 +622,18 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             else if (cmd == "alarm.list") {
                 r["alarms"] = json::array();
                 // title 是填好数的中文（记录、PC 端直接用）；title_t + args 是「原句 + 数」，
-                // 触摸屏换了别的语言时按原句查词表、再把数填回去
-                for (auto& al : station_->alarms())
-                    r["alarms"].push_back({{"id", al.id}, {"t", al.t}, {"ch", al.ch + 1}, {"title", al.title}, {"title_t", al.title_t}, {"args", al.args}, {"action", al.action}, {"acked", al.acked}});
+                // 触摸屏换了别的语言时按原句查词表、再把数填回去。
+                // 这里是内存里那份：没了结的全在，加上最近了结的，最多 200 条（重启以前的也在）。翻更早的用 history
+                const double now_w = wall_now();
+                for (auto& al : station_->alarms()) r["alarms"].push_back(alarm_json(al, t, now_w, false));
             }
-            else if (cmd == "alarm.ack") station_->ack_alarm(q.value("id", -1));
+            else if (cmd == "alarm.ack") {
+                // 谁确认的记进报警记录：touch = 触摸屏；pc:名字或地址
+                const std::string by = remote ? "pc:" + ev_who : ev_src;
+                const std::vector<int> ids = station_->ack_alarm(q.contains("id") && q["id"].is_number_integer() ? q["id"].get<int>() : -1, by);
+                drain_alarms(ev_src, ev_who);
+                r["acked"] = ids;
+            }
             else if (cmd == "limits.get") { const SafetyLimits L = station_->limits(c); r["limits"] = {{"tr_min", L.tr_min}, {"tr_max", L.tr_max}, {"tj_min", L.tj_min}, {"tj_max", L.tj_max}, {"rate_max_k_per_min", L.rate_max_k_per_min}, {"tc_max", L.tc_max}}; }
             else if (cmd == "limits.set") {
                 if (seq_busy) r = fail("序列运行中不能改安全限值");
@@ -440,6 +656,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             }
             else if (cmd == "settings.set") {
                 if (remote) r = fail("通信和系统设置只能在触摸屏上改");     // PC 把触摸屏的端口改掉，自己就再也连不上了
+                else if (q.contains("device_name")) r = fail("设备名称用 sys.set_name 改");
                 else {
                     if (q.contains("tcp")) { const json& tj = q["tcp"]; TcpSettings& T = settings_.tcp; T.enabled = tj.value("enabled", T.enabled); T.port = tj.value("port", T.port); T.timeout_s = tj.value("timeout_s", T.timeout_s); T.allow_remote_control = tj.value("allow_remote_control", T.allow_remote_control); }
                     if (q.contains("ui_lang")) settings_.ui_lang = q.value("ui_lang", settings_.ui_lang);
@@ -615,10 +832,13 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             }
             else if (cmd == "drives.list") { r["drives"] = json::array(); for (auto& d : removable_drives()) r["drives"].push_back(d); }
             else if (cmd == "export.copy") {
-                // 把导出目录整个拷到 U 盘（或者命令里给的目录）下的「TEC导出」文件夹里
+                // 把导出目录整个拷到 U 盘（或者命令里给的目录）下的「TEC导出」文件夹里。
+                // 指定目录只收本机的：PC 给一个路径就能让设备往盘上任意地方写文件，那是个洞
                 std::string dest = q.value("dest", std::string());
-                if (dest.empty()) { const auto ds = removable_drives(); if (!ds.empty()) dest = ds.front(); }
-                if (dest.empty()) r = fail("没找到 U 盘：插上以后再点一次");
+                if (remote && q.contains("dest")) r = fail("PC 不能指定拷到哪里：只能拷到插在设备上的 U 盘");
+                else if (dest.empty()) { const auto ds = removable_drives(); if (!ds.empty()) dest = ds.front(); }
+                if (!r.value("ok", false)) {}
+                else if (dest.empty()) r = fail("没找到 U 盘：插上以后再点一次");
                 else {
                     std::string why;
                     const std::string to = (std::filesystem::u8path(dest) / std::filesystem::u8path("TEC导出")).u8string();
@@ -631,6 +851,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 json extra = json::object();
                 if (comm_info) { const json x = json::parse(comm_info(), nullptr, false); if (x.is_object()) extra = x; }
                 r["version"] = kVersion;
+                r["name"] = settings_.device_name;
                 r["uptime_s"] = std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count();
                 r["sim"] = extra.value("sim", false);
                 r["data_dir"] = dir_;
@@ -645,6 +866,19 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 // 设备证书：指纹是 PC 认这台设备的唯一凭据，所以摆在设置页上给人对（用户 2026-11-29）。
                 // 证书在主程序手里，这里从它给的那份 json 里取
                 r["cert"] = extra.contains("cert") ? extra["cert"] : json(nullptr);
+            }
+            else if (cmd == "sys.set_name") {
+                // 设备名称：PC 的设备列表里显示的就是它。只在触摸屏上改——人站在机器跟前，对着机器上的贴纸起名字
+                std::string name, why;
+                if (remote) r = fail("设备名称只能在触摸屏上改");
+                else if (!q.contains("name") || !q["name"].is_string()) r = fail("没给名字");
+                else if (!clean_device_name(q["name"].get<std::string>(), name, why)) r = fail(why);
+                else {
+                    const std::string old = settings_.device_name;
+                    settings_.device_name = name;
+                    if (!settings_.save(dir_)) { settings_.device_name = old; r = fail("设置存不了盘"); }
+                    else { r["name"] = name; if (name != old) log_event(-1, ev_src, ev_who, "sys.set_name", "设备名称改为「" + name + "」（原来是「" + old + "」）"); }
+                }
             }
             else if (cmd == "sys.cert.regen") {
                 // 换一张新证书。换完各台 PC 都要重新认一次指纹，所以只让站在机器跟前的人操作
@@ -721,14 +955,23 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 }
             }
             else if (cmd == "runs.export") {
+                // 两个洞堵上（2026-11-29）：
+                //   · out_dir 原来谁给什么路径就往哪儿写——PC 发一条就能让设备往盘上任意地方写文件。
+                //     现在 PC 不许给 out_dir，只能导到数据目录下的 Exports；本机（触摸屏）照旧可以指定
+                //   · ids 原来直接拼进路径，「../../别处」能把数据目录外面的东西读出来再导出去。现在必须是 runs.list 列得出来的炉号
                 std::vector<std::string> ids;
-                if (q.contains("ids")) for (auto& x : q["ids"]) ids.push_back(x.get<std::string>());
+                std::string bad;
+                if (q.contains("ids") && q["ids"].is_array()) for (auto& x : q["ids"]) {
+                    if (!x.is_string() || !run_exists(dir_, x.get<std::string>())) { bad = x.is_string() ? x.get<std::string>() : x.dump(); break; }
+                    ids.push_back(x.get<std::string>());
+                }
                 const std::string out = q.value("out_dir", dir_ + "/Exports");
                 // from_min / to_min：只导每一炉里这一段（从那一炉开始算的分钟）；不给就是整炉
                 const double from_s = q.value("from_min", 0.0) * 60.0, to_s = q.contains("to_min") ? q.value("to_min", 0.0) * 60.0 : -1.0;
-                if (to_s >= 0 && to_s <= from_s) { r = fail("导出范围不对：结束要比开始晚"); }
-                else r["exported"] = RunRecorder::export_runs(dir_, ids, q.value("interval_s", 10), out, from_s, to_s);
-                r["out_dir"] = out;
+                if (remote && q.contains("out_dir")) r = fail("PC 不能指定导出目录：只能导到设备自己的导出目录（数据目录下的 Exports），再用 runs.files / runs.read 取走");
+                else if (!bad.empty()) r = fail(compose("没有这一炉：{0}", {val(bad)}));
+                else if (to_s >= 0 && to_s <= from_s) { r = fail("导出范围不对：结束要比开始晚"); }
+                else { r["exported"] = RunRecorder::export_runs(dir_, ids, q.value("interval_s", 10), out, from_s, to_s); r["out_dir"] = out; }
             }
             else if (cmd == "gains.get") {
                 const int gc = std::max(0, std::min(1, c));
@@ -823,6 +1066,56 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 }
             }
             else r = fail(compose("不认识的命令：{0}", {val(cmd)}));
+            // ── 记事件日志：做成了的、会改东西的命令，记一笔「谁、什么时候、做了什么」 ──
+            if (r.value("ok", false)) {
+                std::string text;
+                const std::string kind = cmd;
+                auto num_or = [&](const char* k, double d) { return q.contains(k) && q[k].is_number() ? q[k].get<double>() : d; };
+                if (cmd == "temp.start") {
+                    const Target tg = target_from(q);
+                    text = std::string(q.value("mode", "reactor") == "jacket" ? "开始夹套控温" : "开始釜内控温") + "，目标 " + f1s(tg.value) + " ℃" +
+                           (tg.arrive == Arrive::Rate ? "，按 " + f1s(tg.rate_k_per_min) + " K/min" : tg.arrive == Arrive::Duration ? "，" + f1s(tg.duration_min) + " min 内到" : std::string());
+                }
+                else if (cmd == "temp.reflux") text = "开始蒸回流，夹套比釜内高 " + f1s(num_or("delta_k", 8.0)) + " K";
+                else if (cmd == "temp.profile") text = "开始结晶曲线（" + std::to_string(ch_[c].manual_profile.size()) + " 段）";
+                else if (cmd == "temp.setpoint") text = "目标改为 " + f1s(num_or("target", 0.0)) + " ℃";
+                else if (cmd == "temp.stop" && was_running) text = "停止控温";
+                else if (cmd == "stir.set") text = num_or("rpm", 0.0) > 0 ? "搅拌设为 " + f0s(num_or("rpm", 0.0)) + " rpm" : "停止搅拌";
+                else if (cmd == "dose.start") { const DoseStatus d = aux_->snapshot().dose[c]; text = "手动加料：泵 " + std::to_string(d.pump) + "，" + f1s(d.target_ml) + " mL"; }
+                else if (cmd == "dose.stop" && was_dosing) text = "停止加料";
+                else if (cmd == "seq.load") text = "装入序列（" + std::to_string(ch_[c].seq->steps().size()) + " 步）";
+                else if (cmd == "seq.start") text = "开始序列「" + q.value("name", std::string("未命名序列")) + "」（" + std::to_string(ch_[c].seq->steps().size()) + " 步）";
+                else if (cmd == "seq.pause") text = "暂停序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
+                else if (cmd == "seq.resume") text = "继续序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
+                else if (cmd == "seq.end" && (seq_busy || ss == SeqState::Done)) text = "结束序列";
+                else if (cmd == "seq.confirm" && ss == SeqState::WaitingConfirm) text = "确认继续（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
+                else if (cmd == "mark.add") text = "时间标记：" + ch_[c].marks.back().text;
+                else if (cmd == "lamp.set") text = ch_[c].lamp ? "开照明" : "关照明";
+                else if (cmd == "limits.set") { const SafetyLimits L = station_->limits(c); text = "安全限值改为：Tr " + f1s(L.tr_min) + " … " + f1s(L.tr_max) + " ℃，变温速率上限 " + f1s(L.rate_max_k_per_min) + " K/min"; }
+                else if (cmd == "tune.start") text = "开始 PID 自整定";
+                else if (cmd == "tune.stop") text = "中止 PID 自整定";
+                else if (cmd == "gains.set") text = "改了增益表";
+                else if (cmd == "gains.reload") text = "从盘上重读增益表";
+                else if (cmd == "recipe.save") text = "存配方「" + q.value("name", std::string()) + "」";
+                else if (cmd == "recipe.delete") text = "删配方「" + q.value("name", std::string()) + "」";
+                else if (cmd == "profile.set") text = "改手动结晶曲线（" + std::to_string(ch_[c].manual_profile.size()) + " 段）";
+                else if (cmd == "ports.apply") text = "按自动检测的结果改了设备串口";
+                else if (cmd == "sys.cert.regen") text = "重新生成了设备证书";
+                else if (cmd == "runs.export") text = "导出 " + std::to_string(r.value("exported", 0)) + " 炉记录";
+                else if (cmd == "export.copy") text = "导出目录拷到了 " + r.value("to", std::string());
+                if (!text.empty()) {
+                    // 带通道的命令记到那个通道上；gains.* 不带 ch 时是整机的事
+                    const bool per_ch = q.contains("ch") || needs_ch;
+                    log_event(per_ch && c >= 0 && c < 2 ? c : -1, ev_src, ev_who, kind, text);
+                }
+                if (cmd == "settings.set" && settings_.tcp.allow_remote_control != was_remote_ok)
+                    log_event(-1, ev_src, ev_who, "remote.allow", settings_.tcp.allow_remote_control ? "打开了「允许远程控制」：PC 可以下命令了" : "关掉了「允许远程控制」：PC 只能看");
+                else if (cmd == "settings.set") {
+                    std::string keys;
+                    for (auto it = q.begin(); it != q.end(); ++it) if (it.key() != "cmd" && it.key() != "id") keys += (keys.empty() ? "" : "、") + it.key();
+                    log_event(-1, ev_src, ev_who, "settings.set", "改了设置：" + keys);
+                }
+            }
         }
     } catch (const std::exception& e) {
         r = fail(compose("处理命令时出错：{0}", {text_of(e)}));

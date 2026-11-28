@@ -202,7 +202,9 @@ int main(int argc, char** argv) {
         CHECK(lines >= 29 && lines <= 33);                                  // 表头 + 30 秒到 60 秒之间每秒一行
         CHECK(remote({{"cmd", "runs.export"}, {"ids", json::array({rid})}, {"from_min", 2}, {"to_min", 1}})["ok"] == false);
         const fs::path usb = base / "fake_usb";
-        const json cp = remote({{"cmd", "export.copy"}, {"dest", usb.u8string()}});
+        // 指定拷到哪个目录只收本机的：PC 给个路径就能让设备往盘上任意地方写文件（2026-11-29 堵上的洞）
+        CHECK(remote({{"cmd", "export.copy"}, {"dest", usb.u8string()}})["ok"] == false && !fs::exists(usb));
+        const json cp = local({{"cmd", "export.copy"}, {"dest", usb.u8string()}});
         CHECK(cp["ok"] == true && cp["files"].get<int>() >= 4 && fs::exists(usb / fs::u8path("TEC导出") / fs::u8path("快照")));
         CHECK(remote({{"cmd", "drives.list"}})["drives"].is_array());
     }

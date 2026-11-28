@@ -40,6 +40,7 @@ public:
     void event(double t_s, const std::string& kind, const std::string& text);   // kind：操作 / 报警 / 步骤 / 设备
     void step(int index, const std::string& what, double start_s, double end_s, const std::string& status);
     void end();
+    void flush();                  // 把还攒在缓冲里的几行写到盘上（PC 要拿这一炉的文件之前调：不然最后十来秒的采样还不在文件里）
     bool active() const { return f_samples_ != nullptr; }
     std::string id() const { return id_; }
 

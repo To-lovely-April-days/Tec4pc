@@ -88,6 +88,10 @@ struct AppSettings {
     // 触摸屏界面用哪种语言（zh / en / ja / ko / de / fr / es / ru）。核心自己不看它，只负责存着，
     // 好让界面重启、换人开机以后还是上次那一种。PC 工作站有自己的语言设置，不跟这个走
     std::string ui_lang = "zh";
+    // 这台设备叫什么（PC 上的设备列表、hello 的应答里显示的就是它）。只能在触摸屏上改（sys.set_name）：
+    // 一个车间里好几台，名字是人在机器跟前对着贴纸起的，不该让网上随便哪台 PC 改掉
+    std::string device_name = "结晶工作站";
+    static constexpr size_t kDeviceNameMax = 32;   // 最多 32 个字（按字数，不按字节）
 
     static AppSettings defaults();                                 // 现场那台的接线（COM7 / COM8 / COM3 / COM12 / COM13 / COM14 / COM11 / COM15）
     static AppSettings load(const std::string& data_dir);          // 文件没有或坏了就用缺省值

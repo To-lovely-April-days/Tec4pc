@@ -6,8 +6,10 @@
 #include "../drivers/rd105.hpp"
 #include "../io/fake_serial.hpp"
 #include "../io/modbus_rtu.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <map>
+#include <stdexcept>
 using namespace tec;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("失败 %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -170,6 +172,86 @@ int main() {
         for (int i = 0; i < 300; i++) s4.step();
         CHECK(asked > 0);                                   // 确实去找过它（不然这条测试什么都没测）
         CHECK(asked <= 12);                                 // 但不是一拍一次：连着几次不通就晾着
+    }
+
+    // ── 报警的稳定 key、「情况没了」、变化流水（核心拿它存盘、记事件）──
+    {
+        struct Hw : ReactorHardware {
+            ReactorReadings r; bool dead = false;
+            ReactorReadings read() override { if (dead) throw std::runtime_error("读不到"); return r; }
+            void begin_control(int) override {}
+            void apply(int, const ChannelCommand&) override {}
+            void end_control(int) override {}
+            void set_water(bool, bool) override {}
+        } h;
+        h.r.tj[0] = h.r.tj[1] = 25; h.r.tr[0] = 25.0; h.r.tr[1] = 25.0;
+        Station st(h, table, cfg);
+        double wall = 1.8e9;
+        st.wall_clock = [&] { return wall; };
+        SafetyLimits L; L.tr_max = 80; st.set_limits(0, L);
+        st.start(0, ControlMode::Reactor, 60.0);
+        for (int i = 0; i < 4; i++) st.step();
+        h.r.tr[0] = 81.0; st.step();
+        auto al = st.alarms();
+        CHECK(al.size() == 1 && al[0].key == "ot:1" && al[0].ch == 0 && !al[0].cleared && al[0].raised_wall == 1.8e9 && al[0].active());
+        auto chg = st.take_alarm_changes();
+        CHECK(chg.size() == 1 && chg[0].op == AlarmOp::Raise && chg[0].alarm.key == "ot:1");
+        wall += 10; h.r.tr[0] = 79.8; st.step();              // 回到限值以内但没留够 0.5 K 余量：还不算没了
+        CHECK(!st.alarms()[0].cleared && st.take_alarm_changes().empty());
+        wall += 10; h.r.tr[0] = 79.0; st.step();
+        al = st.alarms();
+        CHECK(al[0].cleared && al[0].cleared_wall == 1.8e9 + 20 && al[0].active());   // 情况没了，可还没人确认：还算没了结
+        chg = st.take_alarm_changes();
+        CHECK(chg.size() == 1 && chg[0].op == AlarmOp::Clear);
+        CHECK(st.ack_alarm(-1, "touch") == std::vector<int>{al[0].id});
+        CHECK(st.ack_alarm(-1, "touch").empty());                                     // 确认过的不再算一次
+        al = st.alarms();
+        CHECK(al[0].acked && al[0].ack_by == "touch" && !al[0].active());
+        chg = st.take_alarm_changes();
+        CHECK(chg.size() == 1 && chg[0].op == AlarmOp::Ack && chg[0].alarm.ack_by == "touch");
+        // 夹套低于下限（通道 2）
+        st.start(1, ControlMode::Jacket, 20.0);
+        for (int i = 0; i < 4; i++) st.step();
+        h.r.tj[1] = -41; st.step();
+        CHECK(st.alarms()[0].key == "ut:tj:2" && st.alarms()[0].ch == 1);
+        h.r.tj[1] = 25;
+        // 釜内读不到（通道 1，釜内控温，过了 30 s 宽限）
+        st.take_alarm_changes();
+        h.r.tr[0].reset();
+        st.start(0, ControlMode::Reactor, 30.0);
+        for (int i = 0; i < 70; i++) st.step();
+        auto newest_of = [](const std::vector<Alarm>& v) { Alarm b; for (auto& a : v) if (a.id > b.id) b = a; return b; };   // alarms() 是没确认的在前，不按新旧
+        CHECK(newest_of(st.alarms()).key == "sensor:tr:1");
+        h.r.tr[0] = 25.0; st.step();
+        bool cleared = false; for (auto& a : st.alarms()) if (a.key == "sensor:tr:1") cleared = a.cleared;
+        CHECK(cleared);
+        // 温控器整个读不到：在控温时停控并报一条整机的 comm:rd105；读回来了就算没了
+        st.start(0, ControlMode::Jacket, 30.0);
+        for (int i = 0; i < 4; i++) st.step();
+        h.dead = true;
+        for (int i = 0; i < st.max_comm_failures + 1; i++) st.step();
+        { const Alarm a = newest_of(st.alarms()); CHECK(!st.snapshot().ch[0].running && a.key == "comm:rd105" && a.ch == -1 && !a.cleared); }
+        h.dead = false; st.step();
+        cleared = false; for (auto& a : st.alarms()) if (a.key == "comm:rd105") cleared = a.cleared;
+        CHECK(cleared);
+        // 两个通道都闲着时读不到：不报（一开机没接线就弹窗没有意义）
+        st.ack_alarm(-1);
+        const size_t n_before = st.alarms().size();
+        h.dead = true;
+        for (int i = 0; i < st.max_comm_failures + 3; i++) st.step();
+        CHECK(st.alarms().size() == n_before);
+        h.dead = false;
+        // 重启：存盘的报警放回来，id 接着往下发；重启前报的那一刻按墙上的钟折算成负的核心时间
+        Station st2(h, table, cfg);
+        st2.wall_clock = [&] { return wall; };
+        Alarm old; old.id = 41; old.key = "ot:1"; old.ch = 0; old.title = "旧的"; old.raised_wall = wall - 100;
+        st2.restore_alarms({old}, 42);
+        CHECK(st2.alarms().size() == 1 && st2.alarms()[0].id == 41 && st2.alarms()[0].t <= -99.0);
+        SafetyLimits L2; L2.tr_max = 20; st2.set_limits(0, L2);
+        st2.start(0, ControlMode::Reactor, 30.0);
+        for (int i = 0; i < 3; i++) st2.step();
+        int newest = 0; for (auto& a : st2.alarms()) newest = std::max(newest, a.id);
+        CHECK(newest == 42);
     }
 
     std::printf(fails ? "\n%d 项失败\n" : "整机节拍与硬件绑定：全部通过\n", fails);

@@ -223,8 +223,9 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_until(next);
     }
     // 退出前把两个通道都停掉，再跑两拍让「停」真正写到设备上
-    app.handle("{\"cmd\":\"seq.end\",\"ch\":1}", false); app.handle("{\"cmd\":\"seq.end\",\"ch\":2}", false);
-    app.handle("{\"cmd\":\"temp.stop\",\"ch\":1}", false); app.handle("{\"cmd\":\"temp.stop\",\"ch\":2}", false);
+    // 第三个参数 "core"：事件日志里记成核心自己停的，不记成有人在触摸屏上点了停止
+    app.handle("{\"cmd\":\"seq.end\",\"ch\":1}", false, "core"); app.handle("{\"cmd\":\"seq.end\",\"ch\":2}", false, "core");
+    app.handle("{\"cmd\":\"temp.stop\",\"ch\":1}", false, "core"); app.handle("{\"cmd\":\"temp.stop\",\"ch\":2}", false, "core");
     app.tick(); app.tick();
     srv.stop();
     if (g_restart) {

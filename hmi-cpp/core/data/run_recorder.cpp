@@ -89,6 +89,10 @@ void RunRecorder::step(int index, const std::string& what, double start_s, doubl
     std::fflush(f_steps_);
 }
 
+void RunRecorder::flush() {
+    for (std::FILE* f : {f_samples_, f_events_, f_steps_}) if (f) std::fflush(f);
+}
+
 void RunRecorder::end() {
     const bool was = f_samples_ != nullptr;
     for (std::FILE** f : {&f_samples_, &f_events_, &f_steps_}) if (*f) { std::fclose(*f); *f = nullptr; }
