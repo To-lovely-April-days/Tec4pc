@@ -68,12 +68,13 @@ ctest --test-dir build --output-on-failure
 ./build/tec_core --sim --data ./data --gains testdata/gain-table-run1110.csv
 ```
 
-然后用任何能连 TCP 的工具连 5020 端口，发一行 `{"cmd":"state"}`。命令清单在 `core/app/core_app.cpp` 里 `handle()` 上面。
+然后用任何能连 TCP 的工具连 5020 端口，发一行 `{"cmd":"state"}`。命令清单在 `core/app/core_app.cpp` 里 `handle()` 上面；
+PC 端要靠的那些（连接、加密、记录文件下载、事件日志、报警 key、设备名称）的请求 / 应答样子见 [docs/通信协议.md](docs/通信协议.md)。
 
-这个口同时收明文和加密（TLS）两种连接：连进来第一个字节是 `0x16` 就按 TLS 握手，否则按明文。
+这个口同时收明文和加密（TLS）两种连接：连进来第一个字节是 `0x16` 就按 TLS 握手，否则按明文。加密只走 TLS 1.2（原因见 `net/tls.cpp` 开头）。
 设备开机时在数据目录里生成一张自签证书（`device-cert.pem` / `device-key.pem`，椭圆曲线 P-256），
 PC 认的是它的指纹——这台设备没有账号密码，指纹就是「证明我是这台」的唯一凭据。
-指纹在「设置 → 通信设置 → 设备证书」里看，和 `openssl s_client -connect 地址:5020 | openssl x509 -noout -fingerprint -sha256` 算出来的是同一串。
+指纹在「设置 → 通信设置 → 设备证书」里看，和 `openssl s_client -connect 地址:5020 -tls1_2 | openssl x509 -noout -fingerprint -sha256` 算出来的是同一串。
 
 ## 还没做、没验证过的
 
