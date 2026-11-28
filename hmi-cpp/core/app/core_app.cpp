@@ -577,7 +577,17 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             else if (cmd == "alarm.ack") {
                 // 谁确认的记进报警记录：touch = 触摸屏；pc:名字或地址
                 const std::string by = remote ? "pc:" + ev_who : ev_src;
-                const std::vector<int> ids = station_->ack_alarm(q.contains("id") && q["id"].is_number_integer() ? q["id"].get<int>() : -1, by);
+                // 确认哪一条：alarm_id（新，PC 用这个）/ all:true（全部）。
+                // 老写法拿 id 当报警号——可 id 同时是「请求编号」（应答原样带回），PC 每条请求都带它，
+                // 于是「全部确认」永远做不到、带着请求编号 7 来确认就确认了 7 号报警。老写法留着给触摸屏的老版本用
+                int which = -1;
+                if (q.contains("alarm_id")) {
+                    if (!q["alarm_id"].is_number_integer()) { r = fail("alarm_id 要是整数"); which = -2; }
+                    else which = q["alarm_id"].get<int>();
+                }
+                else if (q.contains("all") && q["all"].is_boolean() && q["all"].get<bool>()) which = -1;
+                else if (q.contains("id") && q["id"].is_number_integer()) which = q["id"].get<int>();
+                const std::vector<int> ids = which == -2 ? std::vector<int>() : station_->ack_alarm(which, by);
                 drain_alarms(ev_src, ev_who);
                 r["acked"] = ids;
             }

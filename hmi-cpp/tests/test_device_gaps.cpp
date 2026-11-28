@@ -194,8 +194,11 @@ int main(int argc, char** argv) {
         run(1);
         a0 = pc({{"cmd", "alarm.list"}})["alarms"][0];
         CHECK(a0["cleared"] == true && a0["cleared_t"].is_string() && a0["active"] == true && a0["acked"] == false);
-        const json ack = pc({{"cmd", "alarm.ack"}, {"id", a0["id"]}});
-        CHECK(ack["ok"] == true && ack["acked"].size() == 1);
+        // 请求编号（id）和报警号不许混：带着请求编号 999 来「全部确认」，不能当成确认 999 号（也不能当成什么都不做）
+        CHECK(pc({{"cmd", "alarm.ack"}, {"alarm_id", 999}, {"id", a0["id"]}})["acked"].empty());     // 没有 999 号；请求编号碰巧等于报警号也不算
+        CHECK(pc({{"cmd", "alarm.ack"}, {"alarm_id", "x"}})["ok"] == false);
+        const json ack = pc({{"cmd", "alarm.ack"}, {"alarm_id", a0["id"]}, {"id", 4242}});
+        CHECK(ack["ok"] == true && ack["acked"].size() == 1 && ack["id"] == 4242);
         a0 = pc({{"cmd", "alarm.list"}})["alarms"][0];
         CHECK(a0["acked"] == true && a0["ack_by"] == "pc:Helm-01" && std::regex_match(a0["ack_t"].get<std::string>(), kIso) && a0["active"] == false);
         // 再来两条，一条留着不确认（重启以后要还在）
@@ -205,7 +208,7 @@ int main(int argc, char** argv) {
             run(2);
             CHECK(local({{"cmd", "limits.set"}, {"ch", 2}, {"tr_max", 150}})["ok"] == true);
             run(1);
-            if (k == 0) CHECK(local({{"cmd", "alarm.ack"}})["acked"].size() == 1);
+            if (k == 0) CHECK(pc({{"cmd", "alarm.ack"}, {"all", true}, {"id", 77}})["acked"].size() == 1);
         }
         CHECK(local({{"cmd", "state"}})["alarms_unacked"] == 1);
         // 历史：最新的在前，一页 2 条，翻页
@@ -213,6 +216,7 @@ int main(int argc, char** argv) {
         CHECK(h1["ok"] == true && h1["alarms"].size() == 2 && h1["more"] == true && h1["alarms"][0]["id"].get<int>() > h1["alarms"][1]["id"].get<int>());
         json h2 = pc({{"cmd", "alarm.list"}, {"history", true}, {"limit", 2}, {"before_id", h1["next_before_id"]}});
         CHECK(h2["alarms"].size() == 1 && h2["more"] == false && h2["next_before_id"].is_null() && h2["alarms"][0]["ack_by"] == "pc:Helm-01");
+        CHECK(h1["alarms"][1]["ack_by"] == "pc:Helm-01" && h1["alarms"][0]["acked"] == false);
         alarm_id_before_restart = h1["alarms"][0]["id"];
         // 磁盘上有这几条的流水
         CHECK(fs::exists(fs::u8path(dir) / "alarms.jsonl"));

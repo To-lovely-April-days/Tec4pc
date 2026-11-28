@@ -209,7 +209,7 @@ bool alarm_action(const std::string& a) {
         return true;
     }
     if (a != "al:ack" && a != "al:all") return false;
-    if (a == "al:ack") ask({{"cmd", "alarm.ack"}, {"id", alv.shown_id}}); else ask({{"cmd", "alarm.ack"}});
+    if (a == "al:ack") ask({{"cmd", "alarm.ack"}, {"alarm_id", alv.shown_id}}); else ask({{"cmd", "alarm.ack"}, {"all", true}});
     alv.count = -1;
     poll();
     return true;
