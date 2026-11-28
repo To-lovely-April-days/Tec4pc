@@ -358,6 +358,7 @@ struct App {
             attach_fx(*p.ui, "main.2.vessel", "m", "main.2.badge");
             attach_fx(*p.ui, "ctl.vessel", "c", "ctl.badge");
             if (name == "Pid" || name == "Pid_2") pid_attach_ui(*p.ui);
+            if (name == "Sys") sys_attach_ui(*p.ui);          // 设备名称那一格设计稿里还没有，代码里补（见 sys_page.inc）
         }
         if (!p.scr) { pages.erase(name); return false; }      // 这一页还没做
         return true;

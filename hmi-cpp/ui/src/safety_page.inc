@@ -114,11 +114,17 @@ void alarm_refresh() {
     const int ch = shown->value("ch", 1);
     // 报警记的是核心的时间，换成墙上的钟点：现在几点，减去「核心现在的时间 − 报警那一刻」
     const long long wall = static_cast<long long>(std::time(nullptr)) - static_cast<long long>(std::llround(st.value("t", 0.0) - shown->value("t", 0.0)));
-    u.set_text_raw("al.when", na > 1 ? ui::fmt("通道 {0} · {1} · 还有 {2} 条", {std::to_string(ch), clock_text(wall), std::to_string(na - 1)})
-                                      : ui::fmt("通道 {0} · {1}", {std::to_string(ch), clock_text(wall)}));
+    // ch = 0：整机的报警（温控器整个读不到，comm:rd105），不属于哪个通道
+    if (ch >= 1 && ch <= 2)
+        u.set_text_raw("al.when", na > 1 ? ui::fmt("通道 {0} · {1} · 还有 {2} 条", {std::to_string(ch), clock_text(wall), std::to_string(na - 1)})
+                                          : ui::fmt("通道 {0} · {1}", {std::to_string(ch), clock_text(wall)}));
+    else
+        u.set_text_raw("al.when", na > 1 ? ui::fmt("整机 · {0} · 还有 {1} 条", {clock_text(wall), std::to_string(na - 1)})
+                                          : ui::fmt("整机 · {0}", {clock_text(wall)}));
     u.set_text_raw("al.title", alarm_title(*shown));
     u.set_text_raw("al.action", ui::fmt("安全层已执行：{0}", {ui::tr(shown->value("action", ""))}));
-    if (ch >= 1 && ch <= 2 && st.contains("ch")) {
+    if (ch < 1 || ch > 2) u.set_text_raw("al.now", "");     // 整机的：没有哪一路的实测可摆（而且多半正是读不到）
+    else if (st.contains("ch")) {
         const json& c = st["ch"][ch - 1];
         u.set_text_raw("al.now", c["tr"].is_number() ? ui::fmt("现在实测：Tr {0} ℃　Tj {1} ℃", {f1(c["tr"].get<double>()), f1(c.value("tj", 0.0))})
                                                        : ui::fmt("现在实测：Tj {0} ℃", {f1(c.value("tj", 0.0))}));
@@ -127,7 +133,8 @@ void alarm_refresh() {
 }
 
 // ── 报警记录（点顶栏的铃、没有待确认的报警时出来）──
-// 确认过的报警原来就看不到了，这里把核心这次开机以来的全列出来，最近的在上，一页 8 条。
+// 确认过的报警原来就看不到了，这里把核心手上的全列出来（没了结的全在，加上最近了结的，最多 200 条；
+// 报警记录存了盘，重启以前的也在），最近的在上，一页 8 条。
 Page allist;
 int al2_page = 0;
 static constexpr int kAl2Rows = 8;
@@ -138,15 +145,21 @@ void alarmlist_fill() {
     const int n = static_cast<int>(alv.list.size());
     const int page_count = std::max(1, (n + kAl2Rows - 1) / kAl2Rows);
     al2_page = std::max(0, std::min(al2_page, page_count - 1));
-    u.set_text_raw("al2.sub", n == 0 ? ui::tr("控制核心这次开机以来没有报过警") : ui::fmt("共 {0} 条 · 控制核心这次开机以来的", {std::to_string(n)}));
+    u.set_text_raw("al2.sub", n == 0 ? ui::tr("还没有报过警") : ui::fmt("共 {0} 条 · 重启以前的也在", {std::to_string(n)}));
     u.set_text("al2.page", std::to_string(al2_page + 1) + " / " + std::to_string(page_count));
+    // 核心给的顺序是「没确认的在前」，不是按新旧：这里按 id（报出来的先后）排一份，最近的在上
+    std::vector<const json*> by_id;
+    for (const json& x : alv.list) by_id.push_back(&x);
+    std::stable_sort(by_id.begin(), by_id.end(), [](const json* x, const json* y) { return x->value("id", 0) < y->value("id", 0); });
     for (int i = 0; i < kAl2Rows; i++) {
         const std::string id = "al2.r." + std::to_string(i);
         const int k = n - 1 - (al2_page * kAl2Rows + i);        // 最近的在上
         u.show(id, k >= 0);
         if (k < 0) continue;
-        const json& a = alv.list[k];
-        const std::time_t w = std::time(nullptr) - static_cast<std::time_t>(std::llround(st.value("t", 0.0) - a.value("t", 0.0)));
+        const json& a = *by_id[k];
+        // st 还没问到（刚开机就点了铃）时是空的：对空的 json 调 value() 会抛异常把界面带崩
+        const double now_t = st.is_object() ? st.value("t", 0.0) : a.value("t", 0.0);
+        const std::time_t w = std::time(nullptr) - static_cast<std::time_t>(std::llround(now_t - a.value("t", 0.0)));
         std::tm tm{};
 #ifdef _WIN32
         localtime_s(&tm, &w);
@@ -156,7 +169,8 @@ void alarmlist_fill() {
         char b[32]; std::strftime(b, sizeof b, "%m-%d %H:%M:%S", &tm);
         const bool acked = a.value("acked", false);
         u.set_text(id + ".t", b);
-        u.set_text_raw(id + ".c", ui::fmt("通道 {0}", {std::to_string(a.value("ch", 1))}));
+        const int ach = a.value("ch", 1);
+        u.set_text_raw(id + ".c", ach >= 1 && ach <= 2 ? ui::fmt("通道 {0}", {std::to_string(ach)}) : ui::tr("整机"));
         u.set_text_raw(id + ".n", alarm_title(a));
         u.set_text(id + ".s", acked ? "已确认" : "未确认");
         u.set_text_color(id + ".s", acked ? 0x8792A0 : 0xD64545);

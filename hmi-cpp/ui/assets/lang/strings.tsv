@@ -435,9 +435,20 @@ pH 反馈	pH hold
 应答长度	byte count						
 应答数据	reply data						
 Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)						
+设备名称不能是空的	The device name cannot be empty						
+设备名称里不能有控制字符	The device name cannot contain control characters						
+设备名称最多 32 个字	The device name can be at most 32 characters						
 安全联锁	Safety interlock						
 进入第 	Entering step 						
 这一炉结束	Run finished						
+没给炉号（run）	No run given (run)						
+没给文件名（file）	No file name given (file)						
+offset 要是不小于 0 的整数	offset must be an integer ≥ 0						
+length 要在 1 到 262144 之间	length must be between 1 and 262144						
+after_id 要是整数	after_id must be an integer						
+limit 要是整数	limit must be an integer						
+通道只能是 1 或 2（不给 = 全部）	Channel must be 1 or 2 (omit for all)						
+before_id / limit 要是整数	before_id / limit must be integers						
 不是一条合法的 json 命令	Not a valid JSON command						
 触摸屏上关了「允许远程控制」，PC 只能看	Remote control is off on the touchscreen; the PC can only watch						
 通道只能是 1 或 2	The channel must be 1 or 2						
@@ -475,6 +486,7 @@ Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)
 序列运行中不能改安全限值	Safety limits cannot be changed while a sequence runs						
 限值只能在设备底线（−40 … 180 ℃）之内，而且下限要小于上限	Limits must stay inside −40 … 180 ℃, and low below high						
 通信和系统设置只能在触摸屏上改	Communication and system settings can only be changed on the touchscreen						
+设备名称用 sys.set_name 改	Use sys.set_name to change the device name						
 没有这台设备	No such device						
 设置存不了盘	The settings could not be written to disk						
 自动检测只能在触摸屏上做	Auto-detect can only be run on the touchscreen						
@@ -485,8 +497,11 @@ Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)
 设置里没有这些设备：{0}	Not in the settings: {0}						
 时间标记：	Time marker: 						
 快照存不了（导出目录写不进去）	The snapshot could not be saved (the export folder is not writable)						
+PC 不能指定拷到哪里：只能拷到插在设备上的 U 盘	The PC cannot choose the destination: exports can only be copied to a USB drive plugged into the device						
 没找到 U 盘：插上以后再点一次	No USB drive found: plug one in and tap again						
 TEC导出	TEC export						
+设备名称只能在触摸屏上改	The device name can only be changed on the touchscreen						
+没给名字	No name given						
 只有触摸屏上能重新生成证书	The certificate can only be replaced on the touchscreen						
 这台机器上没有证书可换	There is no certificate on this machine						
 证书没换成	The certificate was not replaced						
@@ -496,6 +511,8 @@ TEC导出	TEC export
 只有触摸屏上能重启控制核心	Only the touchscreen can restart the control core						
 有通道正在控温、跑序列或自整定，停下来才能重启	A channel is controlling, running a sequence or auto-tuning — stop it before restarting						
 这个程序不支持重启	This program cannot restart itself						
+PC 不能指定导出目录：只能导到设备自己的导出目录（数据目录下的 Exports），再用 runs.files / runs.read 取走	The PC cannot choose the export folder: exports go to the device's own Exports folder; fetch them with runs.files / runs.read						
+没有这一炉：{0}	No such run: {0}						
 导出范围不对：结束要比开始晚	Bad export range: the end must be later than the start						
 有通道正在控温、跑序列或自整定，停下来才能换增益表	A channel is controlling, running a sequence or auto-tuning — stop it before changing the gain table						
 盘上的增益表读不出来	The gain table on disk cannot be read						
@@ -529,6 +546,7 @@ Tr 低于下限 {0} ℃（实测 {1} ℃）	Tr below the {0} ℃ limit (measured
 釜内温度连续 {0} s 读不到	No reactor reading for {0} s						
 读不到温控器：	Cannot read the controller: 						
 连续读不到温控器，已停止控温	The controller stopped responding; control was stopped						
+温控器连续 {0} s 读不到，已停止控温	Temperature controller unreadable for {0} s — temperature control stopped						
 写设备出错：	Error writing to the device: 						
 写冷却水出错：	Error writing the cooling water: 						
 泵号只能是 1 或 2	The pump must be 1 or 2						
@@ -810,11 +828,14 @@ TEC 制冷	TEC cooling
 没读到冷水机水温（没接或没通上），读到以后才检测这一项	No chiller water reading (not connected or not responding); this check starts once there is one						
 序列运行中不可修改	Locked while the sequence runs						
 通道 {0} · {1} · 还有 {2} 条	Channel {0} · {1} · {2} more						
+整机 · {0} · 还有 {1} 条	Whole unit · {0} · {1} more						
+整机 · {0}	Whole unit · {0}						
 安全层已执行：{0}	Safety layer acted: {0}						
 现在实测：Tr {0} ℃　Tj {1} ℃	Measured now: Tr {0} ℃　Tj {1} ℃						
 现在实测：Tj {0} ℃	Measured now: Tj {0} ℃						
-控制核心这次开机以来没有报过警	No alarms since the control core started						
-共 {0} 条 · 控制核心这次开机以来的	{0} entries · since the control core started						
+还没有报过警	No alarms yet						
+共 {0} 条 · 重启以前的也在	{0} entries · including before restarts						
+整机	Whole unit						
 未确认	Not acknowledged						
 到 {0} ℃	to {0} ℃						
 按时长 {0}	in {0}						
@@ -852,6 +873,8 @@ pH 电极测、调节泵加，把 pH 维持在目标附近；走满维持时长�
 　·　预计约 {0}	 · ~{0}						
 　·　已走 {0}	 · {0} elapsed						
 继续	Resume						
+改名	Rename						
+设备名称：—	Device name: —						
 连不上控制核心：这块屏现在看到的不是实时的	Control core offline: readings shown are not live						
 两个通道都待机，没有在跑的炉子	Both channels idle; no active reaction						
 两个通道都在控温 —— 退出后这块屏上看不到了，炉子照常控	Both channels controlling — screen closes, reactors keep running						
@@ -859,9 +882,11 @@ pH 电极测、调节泵加，把 pH 维持在目标附近；走满维持时长�
 通道 {0} 正在控温 —— 退出后这块屏上看不到了，炉子照常控	Ch {0} controlling — screen closes, reactor keeps running						
 炉子会停，设备不再受控	Run stops, control ends						
 连不上控制核心	No link to the core						
+设备名称（PC 上显示的就是它，最多 32 个字）	Device name (shown on the PC, up to 32 characters)						
 控制核心没退	The control core did not quit						
 读取中…	Reading…						
 界面程序连不上控制核心：看看它有没有在运行	The HMI cannot reach the control core: check whether it is running						
+设备名称：{0}	Device name: {0}						
 {0} · 已运行 {1}	{0} · up {1}						
 仿真模式：没有连任何真设备	Simulation: no real device is connected						
 真机 · 控温设备没连上，去「通信设置」核对串口	Real hardware · the control device is not connected; check its port under Communication						
