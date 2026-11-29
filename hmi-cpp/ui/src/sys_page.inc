@@ -5,29 +5,6 @@ static constexpr const char* kUiVersion = "0.1.0";
 struct SysView { json info, comm; std::chrono::steady_clock::time_point asked{}; std::string name_msg; std::chrono::steady_clock::time_point msg_at{}; };
 SysView syv;
 
-// ── 设备名称（2026-11-29）──
-// PC 那边设备列表里显示的名字（hello / sys.info 里的 name），只能在触摸屏上改（核心不收 PC 改名）。
-// 设计稿里还没有这一行：页面是从设计稿用浏览器出图工具翻出来的（ui/tools/gen.py），这台开发机上没有那个工具，
-// 重新生成不了。所以先在代码里摆：「本机情况」那条标题栏右头空着，放「设备名称：xxx」和一个「改名」键，
-// 键的样子照抄「语言」那一行的「更改」。以后设计稿补上这一行、重新生成以后，把这一段删掉就行
-void sys_attach_ui(Ui& u) {
-    lv_obj_t* note = u.label("~83");                     // 标题栏里那句「这一页只看不改…」：顺着它找到标题栏
-    if (!note || !lv_obj_get_parent(note)) return;
-    lv_obj_t* band = lv_obj_get_parent(lv_obj_get_parent(note));
-    if (!band) return;
-    constexpr int S = UI_SCALE, kBandW = 1264, kBtnW = 92, kRight = 24, kGap = 16, kLeft = 600;
-    lv_obj_t* btn = mk(band, (kBandW - kRight - kBtnW) * S, 8 * S, kBtnW * S, 36 * S, 0);
-    bg(btn, 0xFFFFFF, 255);
-    lv_obj_set_style_radius(btn, 10 * S, 0);
-    bd(btn, 0xCFD8E3, 255, 1 * S, LV_BORDER_SIDE_FULL);
-    u.reg_act(btn, "sy:name");
-    txta(btn, 45 * S, 17 * S, 'c', "改名", 600, 16, 0x4F5B67, 255, 0, 0);
-    const int box_w = kBandW - kRight - kBtnW - kGap - kLeft;
-    lv_obj_t* box = mk(band, kLeft * S, 15 * S, box_w * S, 22 * S, 0);
-    lv_obj_t* lb = txta(box, box_w * S, 11 * S, 'r', "设备名称：—", 600, 15, 0x1F2A35, 255, 0, 0);
-    u.reg_text("sy.name", lb, 'r', box_w * S, 11 * S);
-}
-
 // ── 退出程序（用户 2026-11-25 从三版里选的「甲」：这一页底下一条）──
 // 为什么要：现场是满屏的触摸界面，没有标题栏，人想回 Windows 桌面（插 U 盘、装驱动、关机）只能拔电。
 // 为什么点了不直接退、非要一个框：界面退出 ≠ 炉子停。tec_hmi 和 tec_core 是两个程序，
@@ -141,10 +118,11 @@ void refresh_sys(Ui& u) {
     if (!syv.info.is_object()) { u.set_text("sy.v.1", connected ? "读取中…" : "没连上"); u.set_text("sy.n.1", "界面程序连不上控制核心：看看它有没有在运行"); return; }
     const json& i = syv.info;
     const bool offline = st.is_object() && !st.value("offline", std::string()).empty();
-    // 设备名称：改名没改成时先把原因摆几秒（红字），再换回名字
+    // 设备名称：名字摆在值那一格；改名没改成的话，把原因红字摆到右边那句说明的位置几秒，再换回那句话
     if (!syv.name_msg.empty() && now - syv.msg_at > std::chrono::seconds(5)) syv.name_msg.clear();
-    if (!syv.name_msg.empty()) { u.set_text_raw("sy.name", syv.name_msg); u.set_text_color("sy.name", 0xD64545); }
-    else { u.set_text_raw("sy.name", ui::fmt("设备名称：{0}", {i.value("name", std::string("—"))})); u.set_text_color("sy.name", 0x1F2A35); }
+    u.set_text_raw("sy.name", i.value("name", std::string("—")));
+    if (!syv.name_msg.empty()) { u.set_text_raw("sy.name.n", syv.name_msg); u.set_text_color("sy.name.n", 0xD64545); }
+    else { u.set_text("sy.name.n", "PC 上的设备列表里显示的就是它"); u.set_text_color("sy.name.n", 0x8792A0); }
     u.set_text_raw("sy.v.1", ui::fmt("{0} · 已运行 {1}", {i.value("version", ""), dur_text(i.value("uptime_s", 0.0) / 60.0)}));
     u.set_text("sy.n.1", i.value("sim", false) ? "仿真模式：没有连任何真设备" : offline ? "真机 · 控温设备没连上，去「通信设置」核对串口" : "真机 · 控温设备连着");
     u.set_text_color("sy.n.1", offline ? 0xD64545 : 0x8792A0);
