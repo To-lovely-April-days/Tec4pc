@@ -67,6 +67,7 @@ json alarm_json(const Alarm& al, double now_t, double now_wall, bool from_disk) 
     const double t = from_disk ? now_t - std::max(0.0, now_wall - al.raised_wall) : al.t;
     return {{"id", al.id}, {"t", t}, {"ch", al.ch >= 0 ? al.ch + 1 : 0}, {"key", al.key},
             {"title", al.title}, {"title_t", al.title_t}, {"args", al.args}, {"action", al.action},
+            {"stopped", al.stopped},      // 这一条有没有真把控温停掉：弹窗的标题和 PC 的提示按它写
             {"acked", al.acked}, {"cleared", al.cleared}, {"active", al.active()},
             {"raised_t", iso(al.raised_wall)}, {"cleared_t", al.cleared ? iso(al.cleared_wall) : json(nullptr)},
             {"ack_t", al.acked ? iso(al.ack_wall) : json(nullptr)},

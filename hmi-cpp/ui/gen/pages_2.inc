@@ -9955,28 +9955,31 @@ static void build_LangDlg(lv_obj_t* scr, Ui& ui) {
 }
 
 static void build_AlarmDlg(lv_obj_t* scr, Ui& ui) {
-    static lv_obj_t* o[27];
-    static lv_obj_t* t[27];
+    static lv_obj_t* o[29];
+    static lv_obj_t* t[29];
     (void)t;
     o[0] = mk(scr, 0, 0, 2560, 1440, 1);
     o[1] = mk(o[0], 0, 0, 2560, 1440, 0);
     bg(o[1], 0x780E12, 158);
-    o[2] = mk(o[0], 660, 422, 1240, 596, 1);
+    o[2] = mk(o[0], 660, 369, 1240, 702, 1);
     bg(o[2], 0xFFFFFF, 255);
     lv_obj_set_style_radius(o[2], 28, 0);
     lv_obj_set_style_clip_corner(o[2], true, 0);
     sh(o[2], 0x000000, 102, 100, 0, 36, 0);
     o[3] = mk(o[2], 0, 0, 1240, 128, 0);
     bg(o[3], 0xE5484D, 255);
+    ui.reg_box("al.head.bar", o[3]);
     im(o[3], 46, 34, "A:assets/img/AlarmDlg_0_2.png");
     o[5] = mk(o[3], 124, 38, 375, 52, 0);
+    ui.reg_box("al.head", o[5]);
     t[6] = txta(o[5], 0, 26, 'l', "安全联锁 · 停止控温", 600, 20, 0xFFFFFF, 255, 0, 0);
+    ui.reg_text("al.head", t[6], 'l', 0, 26);
     o[7] = mk(o[3], 836, 64, 0, 0, 0);
     o[8] = mk(o[3], 856, 46, 336, 36, 0);
     ui.reg_box("al.when", o[8]);
     t[9] = txta(o[8], 336, 18, 'r', "通道 1 · 21:57:42 · 第 1 回", 400, 14, 0xFFFFFF, 230, 0, 0);
     ui.reg_text("al.when", t[9], 'r', 336, 18);
-    o[10] = mk(o[2], 0, 128, 1240, 276, 0);
+    o[10] = mk(o[2], 0, 128, 1240, 382, 0);
     o[11] = mk(o[10], 48, 44, 1144, 48, 0);
     ui.reg_box("al.title", o[11]);
     t[12] = txta(o[11], 0, 24, 'l', "Tr 超过上限 180.0 ℃（实测 180.6 ℃）", 600, 19, 0x1F2A35, 255, 0, 0);
@@ -9985,6 +9988,7 @@ static void build_AlarmDlg(lv_obj_t* scr, Ui& ui) {
     o[14] = mk(o[13], 0, 10, 18, 18, 0);
     bg(o[14], 0x00B368, 255);
     lv_obj_set_style_radius(o[14], LV_RADIUS_CIRCLE, 0);
+    ui.reg_box("al.dot", o[14]);
     o[15] = mk(o[13], 34, 0, 360, 38, 0);
     ui.reg_box("al.now", o[15]);
     t[16] = txta(o[15], 0, 19, 'l', "条件已恢复：实测 176.2 ℃", 400, 15, 0x0A8A4F, 255, 0, 0);
@@ -9993,22 +9997,28 @@ static void build_AlarmDlg(lv_obj_t* scr, Ui& ui) {
     ui.reg_box("al.action", o[17]);
     t[18] = txta(o[17], 0, 19, 'l', "安全层已执行：停止控温，搅拌保持", 400, 15, 0x4F5B67, 255, 0, 0);
     ui.reg_text("al.action", t[18], 'l', 0, 19);
-    o[19] = mk(o[10], 48, 240, 1144, 36, 0);
-    t[20] = txta(o[19], 0, 18, 'l', "点外面关不掉这个框；确认后才能继续操作", 400, 14, 0x8792A0, 255, 0, 0);
-    o[21] = mk(o[2], 0, 404, 1240, 192, 0);
-    o[22] = mk(o[21], 572, 44, 260, 104, 0);
-    bg(o[22], 0xFFFFFF, 255);
-    lv_obj_set_style_radius(o[22], 20, 0);
-    bd(o[22], 0xE5484D, 255, 3, LV_BORDER_SIDE_FULL);
-    ui.reg_box("al.all", o[22]);
-    ui.reg_act(o[22], "al:all");
-    t[23] = txta(o[22], 127, 48, 'c', "全部确认", 600, 16, 0xE5484D, 255, 0, 0);
-    ui.reg_text("al.all", t[23], 'c', 127, 48);
-    o[24] = mk(o[21], 852, 44, 340, 104, 0);
-    bg(o[24], 0xE5484D, 255);
+    o[19] = mk(o[10], 48, 240, 1144, 82, 0);
+    bg(o[19], 0xFFF6E5, 255);
+    lv_obj_set_style_radius(o[19], 16, 0);
+    ui.reg_box("al.fix", o[19]);
+    t[20] = txta(o[19], 26, 41, 'l', "怎么办：检查冷水机的串口线和电源，好了再确认，重新开始降温", 400, 15, 0x8A5A00, 255, 0, 0);
+    ui.reg_text("al.fix", t[20], 'l', 26, 41);
+    o[21] = mk(o[10], 48, 346, 1144, 36, 0);
+    t[22] = txta(o[21], 0, 18, 'l', "点外面关不掉这个框；确认后才能继续操作", 400, 14, 0x8792A0, 255, 0, 0);
+    o[23] = mk(o[2], 0, 510, 1240, 192, 0);
+    o[24] = mk(o[23], 572, 44, 260, 104, 0);
+    bg(o[24], 0xFFFFFF, 255);
     lv_obj_set_style_radius(o[24], 20, 0);
-    ui.reg_act(o[24], "al:ack");
-    t[25] = txta(o[24], 170, 51, 'c', "复位（确认）", 600, 16, 0xFFFFFF, 255, 0, 0);
+    bd(o[24], 0xE5484D, 255, 3, LV_BORDER_SIDE_FULL);
+    ui.reg_box("al.all", o[24]);
+    ui.reg_act(o[24], "al:all");
+    t[25] = txta(o[24], 127, 48, 'c', "全部确认", 600, 16, 0xE5484D, 255, 0, 0);
+    ui.reg_text("al.all", t[25], 'c', 127, 48);
+    o[26] = mk(o[23], 852, 44, 340, 104, 0);
+    bg(o[26], 0xE5484D, 255);
+    lv_obj_set_style_radius(o[26], 20, 0);
+    ui.reg_act(o[26], "al:ack");
+    t[27] = txta(o[26], 170, 51, 'c', "复位（确认）", 600, 16, 0xFFFFFF, 255, 0, 0);
 }
 
 static void build_AlarmListDlg(lv_obj_t* scr, Ui& ui) {

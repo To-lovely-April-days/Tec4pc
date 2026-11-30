@@ -75,6 +75,9 @@ struct Alarm {
     std::string title_t;    // 如「Tr 超过上限 {0} ℃（实测 {1} ℃）」
     std::vector<std::string> args;
     std::string action;     // 安全层做了什么，如「停止控温，搅拌保持」
+    // 这一条有没有真把控温停掉。大多数报警是「先停控再报」的联锁，可设备通讯中断那几条只是报警、
+    // 控温照常走——弹窗的红标题写着「停止控温」会骗人，所以这件事要说出来，不要靠认中文那句话
+    bool stopped = true;
     bool acked = false;
     bool cleared = false;   // 触发它的那个情况已经没了（读数回到限值以内、通信恢复了）
     double raised_wall = 0, cleared_wall = 0, ack_wall = 0;   // 墙上的钟（1970 年起的秒数）；0 = 还没有
@@ -135,8 +138,9 @@ private:
     // 「某台设备通讯中断」这条报警：已经报过还没了结就不重复报
     void note_comm_lost(double t, const std::string& key);
     bool alarm_pending(const std::string& key) const;
+    bool cooling_now(int ch) const;          // 这一路正在用 TEC 制冷
     void trip(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args = {});
-    void raise_locked(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action);
+    void raise_locked(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action, bool stopped = true);
     void check_cleared(bool ok, const ReactorReadings& r);
     double wall() const;
     SafetyLimits lim_[2];

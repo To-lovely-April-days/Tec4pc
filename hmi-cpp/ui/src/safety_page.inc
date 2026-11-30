@@ -83,6 +83,26 @@ void refresh_safety(Ui& u, const json& c, int ci) {
 // 按原句查词表再把数填回去；老版本的核心只给填好的中文 title，那就照原样显示
 std::string alarm_title(const json& a) { return core_text(a, "title", "", "args"); }
 
+// 弹窗上的「怎么办」：光说出了什么事还不够，现场的人要知道下一步做什么
+//（用户 2026-11-30：保护触发了要让人知道，还要知道怎么收场）。
+// 一条报警一句整话，按稳定的 key 认（见 docs/通信协议.md 的「报警的 key」）；
+// 认不出来的给一句通用的——这一行永远有字，空着的话框里会留个洞（生成出来的坐标是定死的，藏起来不会回填）
+std::string alarm_fix(const std::string& key) {
+    auto is = [&](const char* pre) { return key.rfind(pre, 0) == 0; };
+    if (is("chiller:")) return "怎么办：检查冷水机的串口线和电源，好了再确认，重新开始降温";
+    if (key == "comm:chiller") return "怎么办：检查冷水机的串口线和电源；没好之前别开降温";
+    if (key == "comm:rd105") return "怎么办：检查温控器的串口线和电源，连上了再确认";
+    if (key == "comm:tr" || is("sensor:tr:")) return "怎么办：检查釜内探头的插头和串口线，读得到了再确认";
+    if (is("comm:stir")) return "怎么办：检查搅拌驱动器的串口线和电源，连上了再确认";
+    if (is("comm:ph")) return "怎么办：检查 pH 变送器的串口线和电源，连上了再确认";
+    if (key == "comm:feed") return "怎么办：检查进料系统的串口线和电源，连上了再确认";
+    if (is("coolant:")) return "怎么办：等冷却水温度降下来；查冷水机转不转、水路通不通";
+    if (is("ot:tj:") || is("ut:tj:")) return "怎么办：等夹套温度回到限值以内再确认，再重新开始";
+    if (is("ot:") || is("ut:")) return "怎么办：等釜内温度回到限值以内再确认，再重新开始控温";
+    if (is("rate:")) return "怎么办：确认后重新开始；嫌拦得紧就去「安全」页放宽上限";
+    return "怎么办：情况处理完再确认；确认了也不会自己恢复控温";
+}
+
 Page aldlg;
 struct AlarmView { json list = json::array(); int shown_id = -1; int count = -1; std::chrono::steady_clock::time_point asked{}; };
 AlarmView alv;
@@ -121,9 +141,21 @@ void alarm_refresh() {
     else
         u.set_text_raw("al.when", na > 1 ? ui::fmt("整机 · {0} · 还有 {1} 条", {clock_text(wall), std::to_string(na - 1)})
                                           : ui::fmt("整机 · {0}", {clock_text(wall)}));
+    // 红标题写的是「停止控温」。设备通讯中断那几条只是报警、控温照常走，照写就是骗人——
+    // 所以按核心给的 stopped 换一套说法和颜色（用户 2026-11-30）。老核心没有这一项，当它是真停了
+    const bool stopped = shown->value("stopped", true);
+    u.set_text("al.head", stopped ? "安全联锁 · 停止控温" : "设备报警 · 控温继续");
+    if (lv_obj_t* bar = u.box("al.head.bar")) if (u.changed("al.head.bar", stopped)) bg(bar, stopped ? 0xE5484D : 0xE07B00, 255);
     u.set_text_raw("al.title", alarm_title(*shown));
     u.set_text_raw("al.action", ui::fmt("安全层已执行：{0}", {ui::tr(shown->value("action", ""))}));
-    if (ch < 1 || ch > 2) u.set_text_raw("al.now", "");     // 整机的：没有哪一路的实测可摆（而且多半正是读不到）
+    u.set_text("al.fix", alarm_fix(shown->value("key", std::string())));
+    // 那颗点：情况没了才是绿的。没了结还点着绿灯，人会以为已经好了
+    const bool gone = shown->value("cleared", false);
+    if (lv_obj_t* d = u.box("al.dot")) if (u.changed("al.dot", gone)) bg(d, gone ? 0x00B368 : 0xE07B00, 255);
+    u.set_text_color("al.now", gone ? 0x0A8A4F : 0x8A5A00);
+    // 整机的报警没有哪一路的实测可摆（而且多半正是读不到），摆「好了没有」——
+    // 原来这一行是空的，只剩一颗孤零零的点挂在那儿
+    if (ch < 1 || ch > 2) u.set_text("al.now", gone ? "这台设备已经恢复，确认就能继续" : "这台设备现在还是读不到");
     else if (st.contains("ch")) {
         const json& c = st["ch"][ch - 1];
         u.set_text_raw("al.now", c["tr"].is_number() ? ui::fmt("现在实测：Tr {0} ℃　Tj {1} ℃", {f1(c["tr"].get<double>()), f1(c.value("tj", 0.0))})

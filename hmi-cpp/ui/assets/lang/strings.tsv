@@ -323,6 +323,7 @@ PC 第一次连上来会显示同一串。对上了，PC 就把这台设备记�
 Tr 超过上限 180.0 ℃（实测 180.6 ℃）	Tr above the 180.0 ℃ limit (measured 180.6 ℃)						
 条件已恢复：实测 176.2 ℃	Condition cleared: measured 176.2 ℃						
 安全层已执行：停止控温，搅拌保持	Safety layer acted: control stopped, stirring kept						
+怎么办：检查冷水机的串口线和电源，好了再确认，重新开始降温	What to do: check the chiller's cable and power, then restart cooling						
 点外面关不掉这个框；确认后才能继续操作	Tapping outside will not close this; acknowledge to carry on						
 全部确认	Acknowledge all						
 复位（确认）	Reset (acknowledge)						
@@ -595,7 +596,7 @@ PID自整定	PID auto-tune
 进料系统通讯中断	Feed system comms lost						
 正在用 TEC 制冷的通道停止控温，搅拌保持	Channels cooling with TEC stop, stirring continues						
 只是报警，控温继续	Alarm only, control continues						
-安全联锁：冷水机通讯中断，已停止制冷	Interlock: chiller comms lost, cooling stopped						
+冷水机通讯中断，已停止制冷	Chiller comms lost, cooling stopped						
 冷媒温度过高 {0} ℃（上限 {1} ℃，TEC 的热排不出去）	Coolant {0} ℃ > limit {1} ℃ (TEC cannot reject heat)						
 Tj 超过上限 {0} ℃（实测 {1} ℃）	Tj above the {0} ℃ limit (measured {1} ℃)						
 Tj 低于下限 {0} ℃（实测 {1} ℃）	Tj below the {0} ℃ limit (measured {1} ℃)						
@@ -938,10 +939,24 @@ TEC 制冷	TEC cooling
 冷水机水温现在 {0} ℃　·　TEC 制冷时高于此值 → 停控并报警	Chiller water is {0} ℃ now　·　above this while TEC cools → stop and alarm						
 没读到冷水机水温（没接或没通上），读到以后才检测这一项	No chiller water reading (not connected or not responding); this check starts once there is one						
 序列运行中不可修改	Locked while the sequence runs						
+怎么办：检查冷水机的串口线和电源；没好之前别开降温	What to do: check the chiller's cable and power; do not cool until fixed						
+怎么办：检查温控器的串口线和电源，连上了再确认	What to do: check the controller's cable and power, then acknowledge						
+怎么办：检查釜内探头的插头和串口线，读得到了再确认	What to do: check the reactor probe's plug and cable, then acknowledge						
+怎么办：检查搅拌驱动器的串口线和电源，连上了再确认	What to do: check the stirrer drive's cable and power, then acknowledge						
+怎么办：检查 pH 变送器的串口线和电源，连上了再确认	What to do: check the pH transmitter's cable and power, then acknowledge						
+怎么办：检查进料系统的串口线和电源，连上了再确认	What to do: check the feed system's cable and power, then acknowledge						
+怎么办：等冷却水温度降下来；查冷水机转不转、水路通不通	What to do: let the coolant cool down; check the chiller and the water loop						
+怎么办：等夹套温度回到限值以内再确认，再重新开始	What to do: wait until the jacket is back within limits, then restart						
+怎么办：等釜内温度回到限值以内再确认，再重新开始控温	What to do: wait until the reactor is back within limits, then restart						
+怎么办：确认后重新开始；嫌拦得紧就去「安全」页放宽上限	What to do: restart after acknowledging; raise the limit on the Safety page						
+怎么办：情况处理完再确认；确认了也不会自己恢复控温	What to do: fix the cause first; acknowledging does not resume control						
 通道 {0} · {1} · 还有 {2} 条	Channel {0} · {1} · {2} more						
 整机 · {0} · 还有 {1} 条	Whole unit · {0} · {1} more						
 整机 · {0}	Whole unit · {0}						
+设备报警 · 控温继续	Device alarm · control continues						
 安全层已执行：{0}	Safety layer acted: {0}						
+这台设备已经恢复，确认就能继续	This device is back; acknowledge to continue						
+这台设备现在还是读不到	This device is still unreachable						
 现在实测：Tr {0} ℃　Tj {1} ℃	Measured now: Tr {0} ℃　Tj {1} ℃						
 现在实测：Tj {0} ℃	Measured now: Tj {0} ℃						
 还没有报过警	No alarms yet						
@@ -1074,6 +1089,7 @@ PID 自整定	PID Auto-tune
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 安全联锁：冷水机通讯中断，已停止制冷	Interlock: chiller comms lost, cooling stopped						
 # 搜索无线网络							
 # 连接无线网络「							
 # 忘记无线网络「							

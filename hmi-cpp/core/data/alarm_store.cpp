@@ -28,6 +28,7 @@ AlarmStore::AlarmStore(const std::string& data_dir) : path_((fs_path(data_dir) /
                 a.title = j.value("title", ""); a.title_t = j.value("title_t", a.title); a.action = j.value("action", "");
                 if (j.contains("args") && j["args"].is_array()) for (auto& x : j["args"]) if (x.is_string()) a.args.push_back(x.get<std::string>());
                 a.raised_wall = j.value("wall", 0.0);
+                a.stopped = j.value("stopped", true);     // 老文件里没有这一项：那时候每一条都是真停控的
                 all_[id] = a;
                 continue;
             }
@@ -44,7 +45,7 @@ void AlarmStore::record(const AlarmChange& c) {
     json j;
     if (c.op == AlarmOp::Raise) {
         j = {{"op", "raise"}, {"id", a.id}, {"key", a.key}, {"ch", a.ch + 1}, {"wall", a.raised_wall}, {"t", iso_local(a.raised_wall)},
-             {"title", a.title}, {"title_t", a.title_t}, {"args", a.args}, {"action", a.action}};
+             {"title", a.title}, {"title_t", a.title_t}, {"args", a.args}, {"action", a.action}, {"stopped", a.stopped}};
     } else if (c.op == AlarmOp::Clear) {
         j = {{"op", "clear"}, {"id", a.id}, {"wall", a.cleared_wall}, {"t", iso_local(a.cleared_wall)}};
     } else {

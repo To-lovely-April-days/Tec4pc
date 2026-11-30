@@ -311,7 +311,20 @@ int main() {
         CHECK(cooling);
         hw.h[0].ok = false; st.step();
         CHECK(!st.snapshot().ch[0].running);
-        { const Alarm a = newest(st.alarms()); CHECK(a.key == "comm:chiller" && a.action == "正在用 TEC 制冷的通道停止控温，搅拌保持"); }
+        // 这一下报的是 chiller:N，不是那条泛的 comm:chiller——弹出来的框要说清「已停止制冷」，
+        // 而且不能因为 comm:chiller 早就报过、被确认过了就不弹
+        { const Alarm a = newest(st.alarms()); CHECK(a.key == "chiller:1" && a.ch == 0 && a.title == "冷水机通讯中断，已停止制冷"); }
+        { int n = 0; for (auto& a : st.alarms()) if (!a.cleared) n++; CHECK(n == 1); }      // 一件事只弹一个框
+        hw.h[0].ok = true; st.step();
+        { bool c = false; for (auto& a : st.alarms()) if (a.key == "chiller:1") c = a.cleared; CHECK(c); }
+
+        // 冷水机早就断了、人也确认过了，这时候再开一炉降温：照样要停、照样要弹框
+        st.ack_alarm(-1);
+        hw.h[0].ok = false; st.step();                       // 两个通道都闲着：只报那条泛的
+        st.start(0, ControlMode::Jacket, -30.0);
+        for (int i = 0; i < 200 && st.snapshot().ch[0].running; i++) st.step();
+        CHECK(!st.snapshot().ch[0].running);
+        CHECK(newest(st.alarms()).key == "chiller:1");
     }
 
     // ── 读设备慢的时候，下命令和取状态不能被拖住 ──

@@ -139,9 +139,10 @@ void Station::trip(int ch, double t, const std::string& key, const std::string& 
     stop_locked(ch, "安全联锁：" + alarms_.back().title);
 }
 
-void Station::raise_locked(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action) {
+void Station::raise_locked(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action, bool stopped) {
     Alarm a;
     a.id = next_alarm_++; a.t = t; a.ch = ch; a.key = key;
+    a.stopped = stopped;
     a.title_t = title_t; a.args = args; a.title = fill(title_t, args);
     a.action = action;
     a.raised_wall = wall();
@@ -175,6 +176,12 @@ static const char* comm_lost_action(const std::string& key) {
     return key == "chiller" ? "正在用 TEC 制冷的通道停止控温，搅拌保持" : "只是报警，控温继续";
 }
 
+// 这一路这会儿正在用 TEC 制冷（上一拍真写下去的那组输出）。冷水机的两条规矩都按它判
+bool Station::cooling_now(int ch) const {
+    const ChannelSnapshot& s = snap_.ch[ch];
+    return s.side == HeatSide::Tec && s.output_on && s.duty > 0;
+}
+
 bool Station::alarm_pending(const std::string& key) const {
     for (auto& a : alarms_) if (a.key == key && !a.cleared) return true;
     return false;
@@ -185,7 +192,8 @@ void Station::note_comm_lost(double t, const std::string& key) {
     if (!text) return;
     const std::string k = "comm:" + key;
     if (alarm_pending(k)) return;        // 这一台的那条还挂着（人还没确认 / 还没通）：不再报一条新的
-    raise_locked(-1, t, k, text, {}, comm_lost_action(key));
+    // 这几条只是报警，控温照常走（冷水机断在制冷上那一下走的是 check_safety 的 chiller:N，那条是真停）
+    raise_locked(-1, t, k, text, {}, comm_lost_action(key), false);
 }
 
 // 跑着跑着哪一台不答话了。开机就没接的那几台不在这里面：它们在 RealDevices 里就被判死了，
@@ -203,7 +211,11 @@ void Station::check_comm(double t, const std::vector<DeviceHealth>& now) {
         std::printf("设备 %s 通讯中断：%s\n", h.key.c_str(), h.why.c_str());
         // 温控器不走这条路：它读不到是「连着 6 拍」才算（comm:rd105，见 step），
         // 在这儿按「上一次没答话」再报一条，同一件事就会报两遍
-        if (busy && h.key != "rd105") note_comm_lost(t, h.key);
+        if (!busy || h.key == "rd105") continue;
+        // 冷水机断在「正在制冷」上时也不走这条：那一拍 check_safety 会报一条更具体的
+        //（chiller:N，连「已停止制冷」一起说给人看）。两条一起报就是一件事弹两个框
+        if (h.key == "chiller" && (cooling_now(0) || cooling_now(1))) continue;
+        note_comm_lost(t, h.key);
     }
     health_ = now;
     chiller_down_ = false;
@@ -235,6 +247,7 @@ void Station::check_cleared(bool ok, const ReactorReadings& r) {
             else if (a.key == "ut:tj:" + n) gone = !std::isnan(tj) && tj >= L.tj_min + 0.5;
             else if (a.key == "sensor:tr:" + n) gone = tr.has_value();
             else if (a.key == "coolant:" + n) gone = r.coolant_c && *r.coolant_c <= L.tc_max - 0.5;
+            else if (a.key == "chiller:" + n) gone = !chiller_down_;      // 冷水机又答话了
             else if (a.key == "rate:" + n) {
                 const auto& h = rate_hist_[c];
                 if (L.rate_max_k_per_min <= 0) gone = true;
@@ -257,11 +270,10 @@ void Station::check_safety(int ch, double t, const ReactorReadings& r) {
     const double tj = r.tj[ch];
     // 冷水机不答话的时候，TEC 的热还在往冷却水里灌，而水温恰恰也读不到了——下面那条「冷媒过热」
     // 成了瞎子，永远等不到它跳。所以正用 TEC 制冷的这一路立刻停，不等水温（用户 2026-11-30 定的）。
-    // 报警用「冷水机通讯中断」那一条（check_comm 报的）；断在开控之前的话那边没报过，这里补一条
-    if (chiller_down_ && snap_.ch[ch].side == HeatSide::Tec && snap_.ch[ch].output_on && snap_.ch[ch].duty > 0) {
-        note_comm_lost(t, "chiller");
-        return stop_locked(ch, "安全联锁：冷水机通讯中断，已停止制冷");
-    }
+    // 自己一条 chiller:N，不借 comm:chiller 那条泛的：那条可能早就报过、被人确认过了，
+    // 再来一次就不会重报，于是控温停了而屏上一个框都不弹（用户 2026-11-30：要让人知道这个保护触发了）
+    if (chiller_down_ && cooling_now(ch))
+        return trip(ch, t, "chiller:" + std::to_string(ch + 1), "冷水机通讯中断，已停止制冷");
     // 冷媒过热只在这一路正用 TEC 制冷时才算数：加热棒升温用不着冷却水，水温高低和它没关系
     if (r.coolant_c && *r.coolant_c > L.tc_max && snap_.ch[ch].side == HeatSide::Tec && snap_.ch[ch].output_on && snap_.ch[ch].duty > 0)
         return trip(ch, t, "coolant:" + std::to_string(ch + 1), "冷媒温度过高 {0} ℃（上限 {1} ℃，TEC 的热排不出去）", {f1(*r.coolant_c), f1(L.tc_max)});
