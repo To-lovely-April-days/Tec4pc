@@ -311,6 +311,7 @@ struct App {
 #include "export_page.inc"
 #include "pid_page.inc"
 #include "comm_page.inc"
+#include "net_page.inc"
 #include "overview_page.inc"
 #include "sys_page.inc"
 #include "lang_page.inc"
@@ -488,6 +489,7 @@ struct App {
         if (lang_action(a)) return;         // 顶栏那颗地球、设置页「语言」那一行
         if (sys_action(a)) return;          // 排在通信设置前面：顶栏「设置」先进系统设置这一页
         if (comm_action(a)) return;
+        if (net_action(a)) return;
         if (overview_action(a)) return;
         if (alarm_action(a)) return;
         if (a == "edit:target" && st.is_object()) {
@@ -758,6 +760,7 @@ struct App {
         if (cur == "Main") { refresh_main(u); return; }
         if (cur == "Files") { refresh_lib(u); return; }
         if (cur == "Comm") { refresh_comm(u); return; }
+        if (cur == "Net") { refresh_net(u); return; }
         if (cur == "Sys") { refresh_sys(u); return; }
         if (cur == "Scheme") { refresh_scheme(u); return; }
         if (cur == "Trends") { trend_fetch(0); trend_fetch(1); draw_overview_trend(u.box("tv.chart")); return; }

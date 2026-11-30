@@ -141,6 +141,7 @@ Kp 9.40 · Ki 0.0370 · Kd 171.0 · 加热比 2.10	Kp 9.40 · Ki 0.0370 · Kd 17
 改了以后要重启控制核心才生效	Takes effect after the control core restarts						
 系统设置	System						
 通信设置	Communication						
+网络	Network						
 本机情况	This machine						
 名称和语言能在这儿改；别的在「通信设置」和各通道页里	Name and language change here; the rest under Communication						
 设备名称	Device name						
@@ -197,7 +198,7 @@ pH 电极 · 通道 2	pH electrode · channel 2
 点一行改它的串口、波特率、校验、站号；带 USB 标记的记住了插口位置，COM 号变了也能自己找回来	Tap a row to edit its port, baud, parity, station · USB rows remember the socket						
 TCP · 给 PC 工作站连	TCP · for the PC workstation						
 本机地址	This machine						
-只读	Read-only						
+网络设置	Network						
 监听端口	Listen port						
 断线超时	Link timeout						
 超过就算 PC 掉线	Over this = PC dropped						
@@ -214,6 +215,36 @@ PC 断开不影响本机控温和序列	A dropped PC does not affect local contr
 已连 00:20:05	up 00:20:05						
 收 0.4 k 条 · 发 0.4 k 条	rx 0.4 k · tx 0.4 k						
 已连 00:02:11	up 00:02:11						
+重新搜索	Rescan						
+已连接	Connected						
+192.168.1.36 · 信号强 · 开机自动连接	192.168.1.36 · Strong signal · Connects at startup						
+忘记	Forget						
+断开	Disconnect						
+附近的网络	Nearby networks						
+连过，记着密码	Saved, password remembered						
+连接	Connect						
+要密码	Password needed						
+没有密码	No password						
+加入隐藏网络…	Join a hidden network…						
+点一个网络、输一次密码就连上；连过的记着密码，以后开机自己连。WiFi 掉了不影响控温和序列	Type the password once; saved networks reconnect at boot. Losing Wi-Fi never stops control						
+有线网口	Wired port						
+网线已插好	Plugged in						
+地址来源	Address from						
+自动获取	Automatic						
+自己填	Set by hand						
+IP 地址	IP address						
+子网掩码	Subnet mask						
+默认网关	Default gateway						
+用这个地址	Use this address						
+点「用这个地址」才生效，网口会断一两秒	Tap it to apply; the port drops briefly						
+没有网络的时候	When there is no network						
+一根网线直连 PC	One cable straight to the PC						
+这台设备	This device						
+就在左边这张卡上填	Set it on the card at left						
+PC 工作站	PC workstation						
+Windows 的网络设置里填	Set it in Windows network settings						
+掩码两边都填 255.255.255.0。前三段一样、最后一段不同就能通，	Use 255.255.255.0 on both sides. Same first three groups, different last group, and they can talk;						
+不用路由器、不用交换机，网线一插两头就互相看得见。	no router and no switch needed — plug the cable in and both ends see each other.						
 串口 · Modbus RTU	Serial · Modbus RTU						
 点一下填串口号（COM 后面的数字）	Tap to enter the port number (the digits after COM)						
 校验	Parity						
@@ -453,6 +484,19 @@ after_id 要是整数	after_id must be an integer
 limit 要是整数	limit must be an integer						
 通道只能是 1 或 2（不给 = 全部）	Channel must be 1 or 2 (omit for all)						
 before_id / limit 要是整数	before_id / limit must be integers						
+这台机器上改不了网络设置	Network settings cannot be changed on this machine						
+网络设置只能在触摸屏上改	Network settings can only be changed on the touch panel						
+没给网络名字（ssid）	No network name (ssid) given						
+网络名字太长	Network name is too long						
+密码要是一串字	Password must be text						
+WiFi 密码是 8 到 63 位	A Wi-Fi password is 8 to 63 characters						
+没说开还是关（on）	Did not say on or off (on)						
+IP 地址填得不对	That IP address is not valid						
+子网掩码填得不对（要像 255.255.255.0 这样，前面一串 1、后面一串 0）	That subnet mask is not valid (it must look like 255.255.255.0 — ones first, then zeros)						
+默认网关填得不对	That default gateway is not valid						
+网关和本机不在一个网段，填了也出不去	The gateway is not on this subnet, so nothing would get out through it						
+网关不能就是本机地址	The gateway cannot be this device's own address						
+正忙着，等一下再试	Busy right now — try again in a moment						
 不是一条合法的 json 命令	Not a valid JSON command						
 触摸屏上关了「允许远程控制」，PC 只能看	Remote control is off on the touchscreen; the PC can only watch						
 通道只能是 1 或 2	The channel must be 1 or 2						
@@ -587,6 +631,29 @@ Tr 探头	Tr probe
 认不准：{0} 都对得上，请人工指定	Ambiguous: {0} matches — pick one by hand						
 这个通道没有接搅拌驱动器	No stirrer drive on this channel						
 没有接进料系统	No dosing system connected						
+改不了网络设置：找不到系统目录	Cannot change network settings: the system directory was not found						
+改不了网络设置：开不了管道	Cannot change network settings: could not open a pipe						
+改不了网络设置：系统不让这个程序改（要以管理员身份启动）	Cannot change network settings: the system refused this program (it must run as administrator)						
+改不了网络设置：系统二十秒没有回应	Cannot change network settings: the system did not answer within twenty seconds						
+改不了网络设置：系统没有接受	Cannot change network settings: the system did not accept them						
+这台机器上没找到无线网卡	No Wi-Fi adapter was found on this machine						
+搜不到网络（无线网卡可能是关着的）	Cannot search for networks (the Wi-Fi adapter may be off)						
+这个网络的设置存不下来	This network's settings could not be saved						
+连不上这个网络	Cannot connect to this network						
+连不上这个网络：密码不对，或者信号太弱	Cannot connect to this network: wrong password, or the signal is too weak						
+这个网络忘不掉	This network could not be forgotten						
+这个网络断不开	This network could not be disconnected						
+这台机器上没找到有线网口	No wired port was found on this machine						
+这台机器上改不了网络设置（只有触摸屏那台 Windows 上能改）	Network settings cannot be changed on this machine (only on the Windows touch panel)						
+正在搜索网络…	Searching for networks…						
+正在连接…	Connecting…						
+正在忘记这个网络…	Forgetting this network…						
+正在断开…	Disconnecting…						
+正在打开无线网卡…	Turning the Wi-Fi adapter on…						
+正在关闭无线网卡…	Turning the Wi-Fi adapter off…						
+正在改成自动获取地址…	Switching to an automatic address…						
+正在设置网口地址…	Setting the port address…						
+上一件还没开始做完	The last one has not finished yet						
 温控器或继电器没连上，不能控温。去「设置 → 通信设置」核对串口	No controller or relay — check Settings → Communication						
 打不开串口 {0}{1}	Cannot open {0}{1}						
 读不到串口 {0} 的参数{1}	Cannot read the {0} settings{1}						
@@ -714,6 +781,31 @@ Tr 探头	Tr probe
 装入通道 {0}	Load into channel {0}						
 再点一次确认	Tap again						
 删了找不回来。确定要删就再点一次「删除」	Deleting cannot be undone. Tap Delete again to confirm						
+没做成	Did not work						
+信号强	Strong signal						
+信号还行	Fair signal						
+信号弱	Weak signal						
+信号很弱	Very weak signal						
+「{0}」的密码	Password for “{0}”						
+网络名字（区分大小写）	Network name (case matters)						
+「{0}」的密码（没有密码就留空）	Password for “{0}” (leave blank if it has none)						
+地址是自动拿的，先选「自己填」	The address is automatic — choose Set by hand first						
+默认网关（不用就留空）	Default gateway (leave blank if unused)						
+还在拿地址	Still getting an address						
+开机自动连接	Connects at startup						
+这台机器上没有无线网卡	No Wi-Fi adapter						
+用右边的有线网口，或者插一个 USB 无线网卡	Use the wired port at right, or plug in a USB Wi-Fi adapter						
+无线网卡关着	Wi-Fi is off						
+把上面那个开关打开	Turn on the switch above						
+还没连上无线网络	Not connected						
+在下面挑一个，点「连接」	Pick one below and tap Connect						
+没有无线网卡	No Wi-Fi adapter						
+附近没搜到网络，点「重新搜索」试试	No networks found nearby — try Rescan						
+无线网卡关着，搜不了	The Wi-Fi adapter is off, so nothing can be found						
+附近的网络（搜到 {0} 个，列信号最好的 5 个）	Nearby networks ({0} found, showing the 5 strongest)						
+网线没插	Unplugged						
+没有网口	No port						
+改成自动获取	Switch to automatic						
 这个通道还没有编序列。点这里去编	No sequence on this channel yet. Tap here to build one						
 {0} 加料 {1}	{0} Dose {1}						
 在 {0} ℃ 加	At {0} ℃						
@@ -968,6 +1060,16 @@ PID 自整定	PID Auto-tune
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 搜索无线网络							
+# 连接无线网络「							
+# 忘记无线网络「							
+# 断开无线网络							
+# 打开无线网卡							
+# 关闭无线网卡							
+# 有线网口改成自动获取地址							
+# 有线网口地址改为 							
+# ，网关 							
+# 只读	Read-only						
 # 这一页只看不改；能改的在「通信设置」和各通道页里	Read-only · editable settings are under Communication						
 # 设备名称：—	Device name: —						
 # 设备名称：{0}	Device name: {0}						

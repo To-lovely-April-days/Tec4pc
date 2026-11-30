@@ -42,6 +42,14 @@ void CoreApp::note_event(int ch0, const std::string& source, const std::string& 
     else if (kind == "run.end") text = "这一炉结束记录：" + at(0);
     else if (kind == "tune.done") text = "自整定完成：" + at(0);
     else if (kind == "sys.set_name") text = "设备名称改为「" + at(0) + "」（原来是「" + at(1) + "」）";
+    // 网络那一页上做的事（只有站在机器跟前的人能做，所以 who 一直是触摸屏）
+    else if (kind == "net.connect") text = "连接无线网络「" + at(0) + "」";
+    else if (kind == "net.forget") text = "忘记无线网络「" + at(0) + "」";
+    else if (kind == "net.disconnect") text = "断开无线网络";
+    else if (kind == "net.wifi") text = at(0) == "on" ? "打开无线网卡" : "关闭无线网卡";
+    else if (kind == "net.lan") text = a.size() < 2 ? "有线网口改成自动获取地址"
+                                                    : "有线网口地址改为 " + at(0) + " / " + at(1) +
+                                                      (at(2).empty() ? std::string() : "，网关 " + at(2));
     else text = at(0);
     log_event(ch0, source, who, kind, text);
 }

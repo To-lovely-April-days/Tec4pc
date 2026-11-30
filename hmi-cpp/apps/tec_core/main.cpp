@@ -176,6 +176,16 @@ int main(int argc, char** argv) {
     // 触摸屏上「退出程序 → 连控制核心一起退」走的就是这里：不另写一套停机动作，
     // 只把主循环叫停，让下面那段现成的退出（停序列、停控温、再跑两拍写到设备上）照常走一遍
     app.on_exit = []() { g_quit = true; };
+    // 这台机器自己的网络：连车间的 WiFi、给有线网口写死一个 IP（触摸屏「设置 → 网络」那一页）。
+    // 真做事的是 NetAgent 自己那个线程，核心只管把活儿交给它、再问做到哪儿了——
+    // 搜一次 WiFi 三四秒、连上十几秒，核心这边一下都不能等
+    if (tec::net_supported()) {
+        tec::NetAgent& na = tec::NetAgent::instance();
+        app.net.status = [&na]() { return na.status(); };
+        app.net.networks = [&na]() { return na.networks(); };
+        app.net.submit = [&na](const tec::NetJob& j, std::string* why) { return na.submit(j, why); };
+        app.net.progress = [&na](std::string& doing, bool& ok, std::string& err) { na.progress(doing, ok, err); };
+    }
     // 「自动检测 → 应用」改完串口要重启才生效：核心自己来，不用人去关窗口再敲一遍命令（用户 2026-11-27）
     app.on_restart = []() { g_restart = true; g_quit = true; };
     // 设备的身份证：数据目录里那张自签证书。第一次开机自动生成，以后一直用它。

@@ -78,7 +78,12 @@ bool sys_action(const std::string& a) {
         return true;
     }
     if (a == "nav:settings") { cmv.msg.clear(); show("Sys"); return true; }
-    if (a.rfind("tab:", 0) == 0 && (cur == "Sys" || cur == "Comm")) { show(a[4] == '1' ? "Comm" : "Sys"); return true; }
+    if (a.rfind("tab:", 0) == 0 && (cur == "Sys" || cur == "Comm" || cur == "Net")) {
+        show(a[4] == '1' ? "Comm" : a[4] == '2' ? "Net" : "Sys");
+        return true;
+    }
+    // 「通信设置」里「本机地址」那一行右边的按钮：地址现在能改了，点一下就跳到网络那一页
+    if (a == "cm:net") { show("Net"); return true; }
     if (a == "sy:exit") { exit_err.clear(); exit_dlg_show(); lv_obj_remove_flag(exitdlg.scr, LV_OBJ_FLAG_HIDDEN); return true; }
     if (a == "xq:no") { if (exitdlg.scr) lv_obj_add_flag(exitdlg.scr, LV_OBJ_FLAG_HIDDEN); return true; }
     if (a == "xq:yes") { quit = true; return true; }

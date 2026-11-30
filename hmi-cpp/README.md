@@ -12,7 +12,7 @@
 | `core/data/` | 数据记录和导出（每炉一个文件夹、csv）、配方库、设置存盘（json） |
 | `core/app/` | `core_app`：控制核心，一行一条 json 的命令入口；`real_devices`：按设置把真设备建起来 |
 | `core/sim/` | 仿真硬件：不接设备也能把整个控制核心跑起来（`--sim`） |
-| `net/` | TCP 服务（一行一条 json）和一个小客户端 |
+| `net/` | TCP 服务（一行一条 json）和一个小客户端；`net_config` 是这台机器自己的网络（连 WiFi、给网口写死 IP），只有 Windows 上是真的 |
 | `apps/tec_core/` | 控制核心主程序（没有界面） |
 | `io/` | 串口抽象、假串口（测试用）、Modbus RTU 主站、Windows 真串口（`win_serial`，只在 Windows 下编，没测过） |
 | `drivers/` | 各设备的协议层：`rd105` 温控器、`io8r` 继电器模块、`chiller` 冷水机、`yudian` Tr 探头、`bht_ph` pH 电极、`aqmd` 搅拌、`feed` 进料。只有协议，没有上层的轮询和状态机 |
@@ -69,7 +69,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 然后用任何能连 TCP 的工具连 5020 端口，发一行 `{"cmd":"state"}`。命令清单在 `core/app/core_app.cpp` 里 `handle()` 上面；
-PC 端要靠的那些（连接、加密、记录文件下载、事件日志、报警 key、设备名称）的请求 / 应答样子见 [docs/通信协议.md](docs/通信协议.md)。
+PC 端要靠的那些（连接、加密、记录文件下载、事件日志、报警 key、设备名称、网络设置）的请求 / 应答样子见 [docs/通信协议.md](docs/通信协议.md)。
 
 这个口同时收明文和加密（TLS）两种连接：连进来第一个字节是 `0x16` 就按 TLS 握手，否则按明文。加密只走 TLS 1.2（原因见 `net/tls.cpp` 开头）。
 设备开机时在数据目录里生成一张自签证书（`device-cert.pem` / `device-key.pem`，椭圆曲线 P-256），

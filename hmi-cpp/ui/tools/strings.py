@@ -89,9 +89,11 @@ def collect():
     # 3. 控制核心给出来的话：拒绝某条命令的原因、报警、限值说明——这些都会原样摆到屏上。
     # 太短的不要：那是写进 CSV 事件日志的类别（「标记」「快照」「步骤」），屏上看不见。
     # run_recorder.cpp 整个不要：它写的是文件名和表头，核心自己落盘用的，跟界面语言无关
+    # net_config.cpp：网络那一页上「正在连接…」「连不上这个网络：密码不对」这些话就是它给的
+    #（net.status 的 doing / last_error 原样摆到屏上）
     for f in ('core/app/core_app.cpp', 'core/station/station.cpp', 'core/station/aux_runner.cpp',
               'core/sequence/sequence.cpp', 'core/app/real_devices.cpp', 'core/app/port_scan.cpp',
-              'core/station/aux_hardware.cpp'):
+              'core/station/aux_hardware.cpp', 'net/net_config.cpp'):
         for line in (ROOT / f).read_text(encoding='utf-8').splitlines():
             line = re.sub(r'//.*', '', line)
             for lit in c_literals(line):

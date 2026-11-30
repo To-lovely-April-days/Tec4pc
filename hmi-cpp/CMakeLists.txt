@@ -65,6 +65,7 @@ add_library(tec_core_lib STATIC
   core/app/core_events.cpp
   net/tcp_server.cpp
   net/tls.cpp
+  net/net_config.cpp
   core/app/real_devices.cpp
   core/app/port_scan.cpp
   io/modbus_rtu.cpp
@@ -81,7 +82,9 @@ target_include_directories(tec_core_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(tec_core_lib PRIVATE mbedtls)
 if(WIN32)
   target_sources(tec_core_lib PRIVATE io/win_serial.cpp)   # 真串口只有 Windows 版
-  target_link_libraries(tec_core_lib PUBLIC ws2_32 setupapi)   # setupapi：列串口时要拿设备管理器里的名字和 USB 实例 ID
+  # wlanapi：搜 WiFi、连、忘（不解析 netsh 打出来的字，中文系统上那些标题全变）
+  # iphlpapi：读网口状态和地址
+  target_link_libraries(tec_core_lib PUBLIC ws2_32 setupapi wlanapi iphlpapi)   # setupapi：列串口时要拿设备管理器里的名字和 USB 实例 ID
 endif()
 
 # 控制核心主程序
@@ -89,6 +92,13 @@ add_executable(tec_core apps/tec_core/main.cpp)
 # 出厂增益表拷到程序旁边：PC 工作站启动本机控制核心时，第一次从这里拷一份到数据目录里用
 add_custom_command(TARGET tec_core POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv $<TARGET_FILE_DIR:tec_core>/gain-table.csv)
 target_link_libraries(tec_core PRIVATE tec_core_lib)
+# 以管理员身份启动（用户 2026-11-30 定的）。改网口地址、开关无线网卡走的是 netsh，
+# 不是管理员会被系统直接拒掉；带上这份清单，双击就弹一次 UAC，不用人每次去右键「以管理员身份运行」。
+# 界面程序 tec_hmi 不要这个——它不碰网络设置，只是把命令发给控制核心
+if(WIN32 AND MSVC)
+  set_target_properties(tec_core PROPERTIES
+    LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\"")
+endif()
 
 # 界面程序。LVGL 整个源码目录编成一个库（用到哪些部件由 ui/lv_conf.h 定）；
 # 页面代码 ui/gen/pages_1.inc 是从设计稿生成好的、和图片字体一起在仓库里，这里不用再生成。
@@ -218,6 +228,11 @@ add_test(NAME test_core_app COMMAND test_core_app ${CMAKE_CURRENT_SOURCE_DIR}/te
 add_executable(test_device_gaps tests/test_device_gaps.cpp)
 target_link_libraries(test_device_gaps PRIVATE tec_core_lib mbedtls)
 add_test(NAME test_device_gaps COMMAND test_device_gaps ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
+
+# 「设置 → 网络」背后的东西：地址合法性、net.* 命令只收本机的、NetAgent 那个线程
+add_executable(test_net_config tests/test_net_config.cpp)
+target_link_libraries(test_net_config PRIVATE tec_core_lib)
+add_test(NAME test_net_config COMMAND test_net_config ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
 
 add_executable(test_easymax tests/test_easymax.cpp)
 target_link_libraries(test_easymax PRIVATE tec_core_lib)

@@ -8,6 +8,7 @@
 #pragma once
 #include <map>
 #include "port_scan.hpp"
+#include "../../net/net_config.hpp"
 #include "../../third_party/nlohmann/json.hpp"
 #include "../data/alarm_store.hpp"
 #include "../data/event_log.hpp"
@@ -63,6 +64,17 @@ public:
     // 证书在主程序手里（核心不碰网络），所以和上面几个一样由主程序接进来。
     // 不接（仿真、测试）= 这台机器上没有证书，命令会如实拒绝
     std::function<std::string(std::string* error)> regen_cert;
+    // 网络设置（连 WiFi、给有线网口写死一个 IP）：核心不碰系统，和证书、串口一样由主程序接进来。
+    // 做一件事要几秒，所以 submit 是「交进去就回来」，做到哪儿从 progress 里问（见 net/net_config.hpp）。
+    // 不接（仿真、测试）= 这台机器上改不了网络，net.* 命令会如实拒绝
+    struct NetHooks {
+        std::function<NetStatus()> status;
+        std::function<std::vector<WifiAp>()> networks;
+        std::function<bool(const NetJob&, std::string*)> submit;
+        std::function<void(std::string& doing, bool& ok, std::string& last_error)> progress;
+        explicit operator bool() const { return status && networks && submit && progress; }
+    };
+    NetHooks net;
     // 不空 = 控温用的设备没连上（主程序开机时发现的），里面是原因。这时核心照常跑、照常答命令，只是不收开始控温 / 开始序列
     std::string offline_reason;
     static constexpr const char* kVersion = "0.1.0";      // 控制核心的版本号（系统设置页、PC 端都看它）
@@ -119,7 +131,7 @@ private:
     void watch_changes();
     std::string who_of(bool remote, const std::string& from) const;     // 要拿着 m_ 调
     // 不拿核心那把大锁的几条只读命令：读文件、翻日志可能要好一会儿，不能挡着节拍线程
-    bool handle_unlocked(const std::string& cmd, const nlohmann::json& q, nlohmann::json& r);
+    bool handle_unlocked(const std::string& cmd, const nlohmann::json& q, nlohmann::json& r, bool remote, const std::string& from);
     ChannelConfig make_channel_cfg(int ch) const;
     void check_tune_done(double t);
     std::string state_json();

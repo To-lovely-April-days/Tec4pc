@@ -54,10 +54,10 @@ Target target_from(const json& j) {
 // 只看不改的命令。别的命令都会改变设备或存盘的状态，远程控制关着的时候 PC 不许下
 // runs.files / runs.read / events 也在这里：PC 把记录拿走、看事件日志，不会改变设备的任何状态，
 // 关了「允许远程控制」照样给（PC 那边的数据归档靠它们）
-const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "runs.files", "runs.read", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "hello"};
+const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "runs.files", "runs.read", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "net.status", "hello"};
 
 // PC 那边按这张表判断「这台设备的核心认不认得这几条命令」，老版本的核心没有这一项
-const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "tls1.2"};
+const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "net", "tls1.2"};
 
 // 一条报警交给外面的样子。触摸屏用的那几样（id t ch title title_t args action acked）原样保留；
 // 新加的是 PC 要的：稳定的 key、了结没有、几点报的 / 几点没的 / 几点谁确认的。
@@ -342,12 +342,15 @@ std::string CoreApp::state_json() {
 //   runs.files run（这一炉有哪几个记录文件、多大、SHA-256）   runs.read run file offset length（读一段，base64）
 //   events [after_id] [limit] [ch]（整机事件日志）   alarm.list [history before_id limit]（报警；history = 翻存盘的全部）
 //   sys.set_name name（设备名称；只收本机的）
+//   net.status（WiFi 和有线网口现在什么样、上次搜到哪些网络、正在做什么）
+//   net.scan   net.connect ssid [password]   net.forget ssid   net.disconnect
+//   net.wifi on            net.lan dhcp | ip mask [gw]        这几条都只收本机的
 //   详细的请求 / 应答样子见 docs/通信协议.md
 //   gains.get     gains.set rows[{temp,kp,ki,kd,steady_bias,heat_ratio}…]     gains.reload（从盘上重读）。后两条要两个通道都停着才收
 // 不拿核心大锁的那几条（都是只读的）：读几兆的记录文件、算 SHA-256、翻几个月的事件日志都要些时间，
 // 拿着大锁做的话节拍线程就跟着等——炉子那几百毫秒不刷输出、不查联锁。
 // 返回 false = 不是这几条，交给下面拿锁的那一大段
-bool CoreApp::handle_unlocked(const std::string& cmd, const json& q, json& r) {
+bool CoreApp::handle_unlocked(const std::string& cmd, const json& q, json& r, bool remote, const std::string& from) {
     auto int_field = [&](const char* k, long long def, long long& out) {
         if (!q.contains(k) || q[k].is_null()) { out = def; return true; }
         if (!q[k].is_number_integer()) return false;
@@ -414,6 +417,89 @@ bool CoreApp::handle_unlocked(const std::string& cmd, const json& q, json& r) {
         r["next_before_id"] = more && !list.empty() ? json(list.back().id) : json(nullptr);
         return true;
     }
+    // ── 这台机器自己的网络：连 WiFi、给有线网口写死一个 IP ──
+    // 为什么和别的命令分开摆在这儿（不拿核心大锁）：搜一次 WiFi 三四秒、连上十几秒、netsh 一两秒，
+    // 拿着大锁做的话节拍线程就跟着等，炉子那几秒不刷输出、不查联锁。
+    // 为什么只收本机的：地址改错了 PC 自己就连不上来了，改完没人能再改回去——
+    // 得站在机器跟前的人改（和设备名称、换证书一个道理）
+    if (cmd.rfind("net.", 0) == 0) {
+        if (!net) { r = fail("这台机器上改不了网络设置"); return true; }
+        if (cmd == "net.status") {
+            const NetStatus st = net.status();
+            std::string doing, last_error;
+            bool last_ok = true;
+            net.progress(doing, last_ok, last_error);
+            r = {{"ok", true},
+                 {"wifi", {{"present", st.wifi_present}, {"on", st.wifi_on}, {"connected", st.wifi_connected},
+                           {"ssid", st.wifi_ssid}, {"quality", st.wifi_quality}, {"level", st.wifi_level},
+                           {"ip", st.wifi_ip}}},
+                 {"lan", {{"present", st.lan_present}, {"plugged", st.lan_plugged}, {"dhcp", st.lan_dhcp},
+                          {"ip", st.lan_ip}, {"mask", st.lan_mask}, {"gw", st.lan_gw}, {"name", st.lan_name}}},
+                 {"busy", !doing.empty()}, {"doing", doing},
+                 {"last_ok", last_ok}, {"last_error", last_error},
+                 {"networks", json::array()}};
+            for (const WifiAp& a : net.networks())
+                r["networks"].push_back({{"ssid", a.ssid}, {"quality", a.quality}, {"level", a.level},
+                                         {"secured", a.secured}, {"saved", a.saved}});
+            return true;
+        }
+        if (remote) { r = fail("网络设置只能在触摸屏上改"); return true; }
+
+        NetJob job;
+        if (cmd == "net.scan") job.kind = NetJob::Scan;
+        else if (cmd == "net.disconnect") job.kind = NetJob::Disconnect;
+        else if (cmd == "net.connect" || cmd == "net.forget") {
+            if (!q.contains("ssid") || !q["ssid"].is_string() || q["ssid"].get<std::string>().empty()) { r = fail("没给网络名字（ssid）"); return true; }
+            job.ssid = q["ssid"].get<std::string>();
+            if (job.ssid.size() > 32) { r = fail("网络名字太长"); return true; }     // 802.11 的 SSID 最多 32 字节
+            job.kind = cmd == "net.connect" ? NetJob::Connect : NetJob::Forget;
+            if (job.kind == NetJob::Connect && q.contains("password") && !q["password"].is_null()) {
+                if (!q["password"].is_string()) { r = fail("密码要是一串字"); return true; }
+                job.password = q["password"].get<std::string>();
+                // WPA 的口令是 8..63 个字符。空着 = 这是个不要密码的网络
+                if (!job.password.empty() && (job.password.size() < 8 || job.password.size() > 63)) { r = fail("WiFi 密码是 8 到 63 位"); return true; }
+            }
+        }
+        else if (cmd == "net.wifi") {
+            if (!q.contains("on") || !q["on"].is_boolean()) { r = fail("没说开还是关（on）"); return true; }
+            job.kind = q["on"].get<bool>() ? NetJob::WifiOn : NetJob::WifiOff;
+        }
+        else if (cmd == "net.lan") {
+            if (q.value("dhcp", false)) job.kind = NetJob::LanDhcp;
+            else {
+                job.kind = NetJob::LanStatic;
+                job.ip = q.value("ip", std::string());
+                job.mask = q.value("mask", std::string("255.255.255.0"));
+                job.gw = q.value("gw", std::string());
+                if (!valid_ipv4(job.ip)) { r = fail("IP 地址填得不对"); return true; }
+                if (!valid_mask(job.mask)) { r = fail("子网掩码填得不对（要像 255.255.255.0 这样，前面一串 1、后面一串 0）"); return true; }
+                if (!job.gw.empty() && !valid_ipv4(job.gw)) { r = fail("默认网关填得不对"); return true; }
+                if (!same_subnet(job.ip, job.gw, job.mask)) { r = fail("网关和本机不在一个网段，填了也出不去"); return true; }
+                if (job.gw == job.ip) { r = fail("网关不能就是本机地址"); return true; }
+            }
+        }
+        else return false;      // net. 打头但不认得的，照旧交给下面那一大段去回「不认识的命令」
+
+        std::string why;
+        if (!net.submit(job, &why)) { r = fail(why.empty() ? "正忙着，等一下再试" : why); return true; }
+        r = {{"ok", true}};
+        // 事件日志记一笔。只有本机能走到这儿，所以 source 就是触摸屏。
+        // 搜一下不算改了什么，不记（人可能连点好几次）。
+        // 那几句话写在 core_events.cpp 里：这个文件里的中文会被界面的词表工具当成「屏上要翻的话」收走，
+        // 而日志里的句子是拼出来的，收进去翻不了
+        if (job.kind != NetJob::Scan) {
+            std::vector<std::string> a;
+            switch (job.kind) {
+                case NetJob::Connect: case NetJob::Forget: a.push_back(job.ssid); break;
+                case NetJob::WifiOn: a.push_back("on"); break;
+                case NetJob::WifiOff: a.push_back("off"); break;
+                case NetJob::LanStatic: a = {job.ip, job.mask, job.gw}; break;
+                default: break;
+            }
+            note_event(-1, from == "core" ? "core" : "touch", std::string(), cmd, a);
+        }
+        return true;
+    }
     return false;
 }
 
@@ -442,7 +528,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
         }
         if (cmd == "state") { std::lock_guard<std::mutex> g(m_); r = json::parse(state_json()); }
         else if (remote && !settings_.tcp.allow_remote_control && !kReadOnly.count(cmd)) r = fail("触摸屏上关了「允许远程控制」，PC 只能看");
-        else if (handle_unlocked(cmd, q, r)) {}
+        else if (handle_unlocked(cmd, q, r, remote, from)) {}
         else {
             std::lock_guard<std::mutex> g(m_);
             const int c = q.value("ch", 1) - 1;                       // 命令里通道从 1 数
