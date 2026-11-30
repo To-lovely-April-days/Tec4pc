@@ -243,6 +243,36 @@ int main(int argc, char** argv) {
         CHECK(!st.result->outer_identified && std::fabs(st.result->tw - 42.0) < 1e-6 && std::fabs(st.result->tau - 910.0) < 1e-6);
     }
 
+    // ── 2.5 「结束」点第二下不许把水路收尾的计时清零 ──
+    // 现场 2026-11-30：自整定点了「结束」，屏上那 30 s 里还写着「整定运行中」，人又点了几下，
+    // 每点一次 enter_cooldown 就把 phase_t_ 清零——怎么点都结束不了
+    {
+        RealDryBlockPlant plant(25.0, 25.0);
+        AutoTuner tuner;
+        TuneOptions opt;
+        opt.t_high = 65.0;
+        opt.t_low = 10.0;
+        opt.heat_duty = 60.0;
+        opt.cool_duty = 80.0;
+        tuner.start(opt, seed_table, 170.0, 950.0);
+        int cool_ticks = 0;
+        bool asked_stop = false;
+        for (int k = 0; k < 6000 && tuner.active(); k++) {
+            const auto [tj_m, tr_m] = plant.read_sensors();
+            const TuneStepOut cmd = tuner.tick(0.5, tj_m, tr_m);
+            if (!asked_stop && tuner.status().phase_code == "cool_ramp") { tuner.abort(); asked_stop = true; }   // 到了制冷段就按「结束」
+            if (tuner.status().phase_code == "cooldown") {
+                cool_ticks++;
+                if (cool_ticks % 10 == 0) tuner.abort();      // 人在那儿一下一下地点「结束」
+            }
+            const bool ch_run = cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
+            plant.step(0.5, cmd.device_duty, cmd.output_on, cmd.side == HeatSide::Tec, cmd.valve_open, ch_run);
+        }
+        CHECK(asked_stop);
+        CHECK(!tuner.active() && tuner.status().phase_code == "aborted");
+        CHECK(cool_ticks > 50 && cool_ticks < 70);            // 30 s 的收尾走完就真结束了（61 拍上下）
+    }
+
     // ── 3. CoreApp 双通道完全独立存盘与在线整定测试 ──
     {
         std::error_code ec;

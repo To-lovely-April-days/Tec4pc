@@ -3,6 +3,7 @@
 #pragma once
 #include "../util/flaky.hpp"
 #include "channel_controller.hpp"
+#include "device_health.hpp"
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -38,6 +39,8 @@ public:
     virtual void apply(int ch, const ChannelCommand& cmd) = 0;      // 每拍一次
     virtual void end_control(int ch) = 0;                           // 停控：输出关、这一路的加热棒和 TEC 继电器断开
     virtual void set_water(bool valve_open, bool chiller_run) = 0;  // 冷却水阀整机只有一只，两个工位谁要都开
+    // 这几台设备现在通不通（见 device_health.hpp）。默认什么都不报：测试里的假硬件不管这件事
+    virtual std::vector<DeviceHealth> health() const { return {}; }
 };
 
 // 温控器或继电器模块没连上时顶在那里的「空设备」：读数一律报读不到，什么都不往外写。
@@ -63,6 +66,7 @@ public:
     void apply(int ch, const ChannelCommand& cmd) override;
     void end_control(int ch) override;
     void set_water(bool valve_open, bool chiller_run) override;
+    std::vector<DeviceHealth> health() const override;
 
 private:
     void relay(int index, bool closed);
@@ -82,6 +86,10 @@ private:
     // 而每试一次就是一个超时加重试（非关键设备 300×2），试得勤了整拍都慢
     Flaky gate_coolant_{3, 30.0};
     std::optional<double> coolant_;
+    // 温控器是控温的命根子，没有「晾一会儿」这回事（读不到就一路往上抛，连着几拍由 Station 停控）。
+    // 可「现在通不通」这件事还是要报出来，不然屏上那张设备表永远写着开机时的「正常」
+    bool rd_ok_ = true;
+    std::string rd_why_;
 };
 
 }  // namespace tec

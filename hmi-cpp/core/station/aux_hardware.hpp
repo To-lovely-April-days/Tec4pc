@@ -25,6 +25,7 @@ public:
     FeedReading read_feed() override;
     void set_pump_rate(int pump, double ml_min) override;
     void set_pump(int pump, bool on) override;
+    std::vector<DeviceHealth> health() const override;
 
 private:
     Aqmd* stir_[2];

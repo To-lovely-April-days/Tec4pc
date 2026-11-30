@@ -19,6 +19,11 @@ public:
 
     // 这会儿要不要跳过它（跳过时 why() 是上一次读不到的原因）
     bool resting() const { return fails_ >= strikes_ && now() < quiet_until_; }
+    // 这台设备现在是不通的。和 resting() 不是一回事：晾够了时间会再去问一次，那一刻 resting() 是假的，
+    // 可设备照样没答话——「通不通」要看这一个（见 station/device_health.hpp）。
+    // 要连着几次问不到才算：一次「读不到」里面已经含了超时和重试，单独一次也可能是总线上的一帧噪声，
+    // 不该为它停炉子
+    bool down() const { return fails_ >= strikes_; }
     const std::string& why() const { return why_; }
 
     void ok() { fails_ = 0; why_.clear(); }

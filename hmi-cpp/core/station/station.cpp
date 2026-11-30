@@ -77,6 +77,7 @@ void Station::start_profile(int ch, const std::vector<ProfileSegment>& segs) {
 
 void Station::set_limits(int ch, const SafetyLimits& lim) { std::lock_guard<std::mutex> g(m_); lim_[ch] = lim; }
 SafetyLimits Station::limits(int ch) const { std::lock_guard<std::mutex> g(m_); return lim_[ch]; }
+std::vector<DeviceHealth> Station::health() const { std::lock_guard<std::mutex> g(m_); return health_; }
 
 std::vector<Alarm> Station::alarms() const {
     std::lock_guard<std::mutex> g(m_);
@@ -155,6 +156,60 @@ void Station::raise_locked(int ch, double t, const std::string& key, const std::
     }
 }
 
+// 「某台设备通讯中断」这句话，一台一句整话（不要拿设备名去拼）：报警的句子要能翻译，
+// 界面是拿原句去查词表的，拼出来的半截话一条也对不上（见 raise_locked 上面那段）。
+// 不在这张表上的键不报警——它只是在「通信设置」页上显示而已
+static const char* comm_lost_text(const std::string& key) {
+    if (key == "chiller") return "冷水机通讯中断";
+    if (key == "tr") return "釜内温度探头通讯中断";
+    if (key == "stir1") return "工位 A 搅拌器通讯中断";
+    if (key == "stir2") return "工位 B 搅拌器通讯中断";
+    if (key == "ph1") return "工位 A pH 电极通讯中断";
+    if (key == "ph2") return "工位 B pH 电极通讯中断";
+    if (key == "feed") return "进料系统通讯中断";
+    return nullptr;
+}
+
+// 这一台断了，安全层会怎么做。冷水机是唯一要动手的一台：TEC 的热全靠它带走
+static const char* comm_lost_action(const std::string& key) {
+    return key == "chiller" ? "正在用 TEC 制冷的通道停止控温，搅拌保持" : "只是报警，控温继续";
+}
+
+bool Station::alarm_pending(const std::string& key) const {
+    for (auto& a : alarms_) if (a.key == key && !a.cleared) return true;
+    return false;
+}
+
+void Station::note_comm_lost(double t, const std::string& key) {
+    const char* text = comm_lost_text(key);
+    if (!text) return;
+    const std::string k = "comm:" + key;
+    if (alarm_pending(k)) return;        // 这一台的那条还挂着（人还没确认 / 还没通）：不再报一条新的
+    raise_locked(-1, t, k, text, {}, comm_lost_action(key));
+}
+
+// 跑着跑着哪一台不答话了。开机就没接的那几台不在这里面：它们在 RealDevices 里就被判死了，
+// 根本不会出现在这张表上，所以不会一开机就弹窗（和 comm:rd105 那条一样的规矩）
+void Station::check_comm(double t, const std::vector<DeviceHealth>& now) {
+    auto was_ok = [&](const std::string& k) {
+        for (auto& h : health_) if (h.key == k) return h.ok;
+        return true;        // 第一拍，或者这台刚被加进来：当它本来是好的，真断了下一拍就报
+    };
+    // 两个通道都闲着就只记状态、不报警：开机对着一台没上电的设备弹窗没有意义，
+    // 人也没法处理（和温控器那条 comm:rd105 一个道理）
+    const bool busy = ctl_[0].running() || ctl_[1].running() || tuner_[0].active() || tuner_[1].active();
+    for (const DeviceHealth& h : now) {
+        if (h.ok || !was_ok(h.key)) continue;
+        std::printf("设备 %s 通讯中断：%s\n", h.key.c_str(), h.why.c_str());
+        // 温控器不走这条路：它读不到是「连着 6 拍」才算（comm:rd105，见 step），
+        // 在这儿按「上一次没答话」再报一条，同一件事就会报两遍
+        if (busy && h.key != "rd105") note_comm_lost(t, h.key);
+    }
+    health_ = now;
+    chiller_down_ = false;
+    for (const DeviceHealth& h : now) if (h.key == "chiller") chiller_down_ = !h.ok;
+}
+
 // 报警的「情况没了」：读数回到限值以内（温度留 0.5 K 的余量，免得读数在限值上下抖，一会儿没了一会儿又有）、
 // 读数又有了、通信恢复了。只记一次，之后不再变回去——同样的情况再出现是另一条新报警
 void Station::check_cleared(bool ok, const ReactorReadings& r) {
@@ -163,6 +218,11 @@ void Station::check_cleared(bool ok, const ReactorReadings& r) {
         if (a.cleared) continue;
         bool gone = false;
         if (a.key == "comm:rd105") gone = ok;
+        else if (a.key.rfind("comm:", 0) == 0) {
+            // 这一台又答话了（表上没有它 = 这台已经不在了，也算情况没了）
+            gone = true;
+            for (const DeviceHealth& h : health_) if ("comm:" + h.key == a.key) gone = h.ok;
+        }
         else if (ok && a.ch >= 0 && a.ch < 2) {
             const int c = a.ch;
             const std::string n = std::to_string(c + 1);
@@ -195,6 +255,13 @@ void Station::check_safety(int ch, double t, const ReactorReadings& r) {
     if (!ctl_on && !tune_on) return;
     const SafetyLimits& L = lim_[ch];
     const double tj = r.tj[ch];
+    // 冷水机不答话的时候，TEC 的热还在往冷却水里灌，而水温恰恰也读不到了——下面那条「冷媒过热」
+    // 成了瞎子，永远等不到它跳。所以正用 TEC 制冷的这一路立刻停，不等水温（用户 2026-11-30 定的）。
+    // 报警用「冷水机通讯中断」那一条（check_comm 报的）；断在开控之前的话那边没报过，这里补一条
+    if (chiller_down_ && snap_.ch[ch].side == HeatSide::Tec && snap_.ch[ch].output_on && snap_.ch[ch].duty > 0) {
+        note_comm_lost(t, "chiller");
+        return stop_locked(ch, "安全联锁：冷水机通讯中断，已停止制冷");
+    }
     // 冷媒过热只在这一路正用 TEC 制冷时才算数：加热棒升温用不着冷却水，水温高低和它没关系
     if (r.coolant_c && *r.coolant_c > L.tc_max && snap_.ch[ch].side == HeatSide::Tec && snap_.ch[ch].output_on && snap_.ch[ch].duty > 0)
         return trip(ch, t, "coolant:" + std::to_string(ch + 1), "冷媒温度过高 {0} ℃（上限 {1} ℃，TEC 的热排不出去）", {f1(*r.coolant_c), f1(L.tc_max)});
@@ -251,53 +318,67 @@ std::vector<StationEvent> Station::take_events() {
 }
 
 void Station::step() {
-    std::lock_guard<std::mutex> g(m_);
-    const double t = k_ * cfg_[0].inner_period_s;
-    snap_.t = t;
+    // 一拍分三段：读设备 → 算 → 写设备。读和写**不拿锁**。
+    //
+    // 串口慢：一台没答话的设备要等满超时加重试，几台加起来一拍就是一两秒。原来整拍都在锁里面，
+    // 于是界面问一次状态、点一下「中止自整定」全都排在后面——触摸屏对本机的问答只等 800 ms，
+    // 等不到就当核心掉线，屏上点什么都没反应（用户 2026-11-30：自整定时冷水机断了，点「结束」结束不了）。
+    // 现在锁里只有计算，拿着的时间是微秒级的，什么时候下命令都立刻答得上。
+    // 设备本身不用锁保护：只有这一个线程碰 hw_
     ReactorReadings r;
     bool ok = true;
-    try {
-        r = hw_.read();
-        fails_ = 0;
-    } catch (const std::exception& e) {
-        ok = false;
-        fails_++;
-        snap_.problem = std::string("读不到温控器：") + e.what();
-        if (fails_ == max_comm_failures) {
-            // 读不到温度还继续出力是不能接受的：停控。真有通道被这一下停掉，就报一条整机的报警——
-            // 原来只记一条事件，屏上看着就是「控温自己停了」，人不知道为什么（两个通道都闲着时不报，免得一开机没接线就弹窗）
-            const bool was = ctl_[0].running() || ctl_[1].running() || tuner_[0].active() || tuner_[1].active();
-            for (int ch = 0; ch < 2; ch++) stop_locked(ch, "连续读不到温控器，已停止控温");
-            if (was) raise_locked(-1, t, "comm:rd105", "温控器连续 {0} s 读不到，已停止控温", {f1(max_comm_failures * cfg_[0].inner_period_s)}, "停止控温，搅拌保持");
-        }
-    }
-    snap_.comm_ok = ok;
-    if (ok) { snap_.problem = r.problem; snap_.board_c = r.board_c; snap_.coolant_c = r.coolant_c; }
-    for (int ch = 0; ch < 2; ch++) {
-        auto& h = rate_hist_[ch];
-        if (ok && r.tr[ch]) { h.push_back({t, *r.tr[ch]}); while (h.front().first < t - 60.0) h.pop_front(); }
-        else h.clear();       // 断过一下就从头攒，别拿隔着空档的两点算斜率
-    }
-    check_cleared(ok, r);
+    std::string read_why;
+    try { r = hw_.read(); }
+    catch (const std::exception& e) { ok = false; read_why = e.what(); }
+    std::vector<DeviceHealth> hl = hw_.health();
+    if (aux_health) { const std::vector<DeviceHealth> a = aux_health(); hl.insert(hl.end(), a.begin(), a.end()); }
+
+    // 这一拍要往设备上写什么：算出来先攒着，出了锁再写
+    struct Act { bool begin = false, apply = false, end = false; ChannelCommand cmd; };
+    Act act[2];
     bool valve = false, chiller = false;
-    for (int ch = 0; ch < 2; ch++) {
-        ChannelSnapshot& s = snap_.ch[ch];
-        if (ok) { s.tj = r.tj[ch]; s.tr = r.tr[ch]; }
-        if (ok && !std::isnan(r.tj[ch])) check_safety(ch, t, r);
-        const bool run = ctl_[ch].running();
-        const bool tuning = tuner_[ch].active();
-        try {
+    {
+        std::lock_guard<std::mutex> g(m_);
+        const double t = k_ * cfg_[0].inner_period_s;
+        snap_.t = t;
+        if (ok) fails_ = 0;
+        else {
+            fails_++;
+            snap_.problem = std::string("读不到温控器：") + read_why;
+            if (fails_ == max_comm_failures) {
+                // 读不到温度还继续出力是不能接受的：停控。真有通道被这一下停掉，就报一条整机的报警——
+                // 原来只记一条事件，屏上看着就是「控温自己停了」，人不知道为什么（两个通道都闲着时不报，免得一开机没接线就弹窗）
+                const bool was = ctl_[0].running() || ctl_[1].running() || tuner_[0].active() || tuner_[1].active();
+                for (int ch = 0; ch < 2; ch++) stop_locked(ch, "连续读不到温控器，已停止控温");
+                if (was) raise_locked(-1, t, "comm:rd105", "温控器连续 {0} s 读不到，已停止控温", {f1(max_comm_failures * cfg_[0].inner_period_s)}, "停止控温，搅拌保持");
+            }
+        }
+        snap_.comm_ok = ok;
+        if (ok) { snap_.problem = r.problem; snap_.board_c = r.board_c; snap_.coolant_c = r.coolant_c; }
+        for (int ch = 0; ch < 2; ch++) {
+            auto& h = rate_hist_[ch];
+            if (ok && r.tr[ch]) { h.push_back({t, *r.tr[ch]}); while (h.front().first < t - 60.0) h.pop_front(); }
+            else h.clear();       // 断过一下就从头攒，别拿隔着空档的两点算斜率
+        }
+        check_comm(t, hl);        // 要在 check_safety 之前：冷水机断没断，那边要用
+        check_cleared(ok, r);
+        for (int ch = 0; ch < 2; ch++) {
+            ChannelSnapshot& s = snap_.ch[ch];
+            if (ok) { s.tj = r.tj[ch]; s.tr = r.tr[ch]; }
+            if (ok && !std::isnan(r.tj[ch])) check_safety(ch, t, r);
+            const bool run = ctl_[ch].running();
+            const bool tuning = tuner_[ch].active();
             if (run && ok && !std::isnan(r.tj[ch])) {
-                if (!begun_[ch]) { hw_.begin_control(ch); begun_[ch] = true; }
+                act[ch].begin = !begun_[ch];
                 const ChannelCommand cmd = ctl_[ch].tick(r.tj[ch], r.tr[ch]);
-                hw_.apply(ch, cmd);
+                act[ch].apply = true; act[ch].cmd = cmd;
                 for (auto& n : cmd.notes) events_.push_back({t, ch, n});
                 s.jacket_sp = cmd.jacket_sp; s.duty = cmd.device_duty; s.side = cmd.side; s.output_on = cmd.output_on;
                 if (const OuterLoop* o = ctl_[ch].outer()) { s.b_hat = o->b(); s.tau_hat = o->tau(); s.boost = o->boost(); s.peak = o->peak(); }
                 valve = valve || cmd.valve_open;
                 chiller = chiller || cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
             } else if (tuning && ok && !std::isnan(r.tj[ch])) {
-                if (!begun_[ch]) { hw_.begin_control(ch); begun_[ch] = true; }
+                act[ch].begin = !begun_[ch];
                 const TuneStepOut ts = tuner_[ch].tick(cfg_[ch].inner_period_s, r.tj[ch], r.tr[ch]);
                 ChannelCommand cmd;
                 cmd.device_duty = ts.device_duty;
@@ -306,41 +387,55 @@ void Station::step() {
                 cmd.valve_open = ts.valve_open;
                 cmd.chiller = ts.chiller;
                 cmd.jacket_sp = ts.target_preview;
-                hw_.apply(ch, cmd);
+                act[ch].apply = true; act[ch].cmd = cmd;
                 for (auto& n : ts.notes) events_.push_back({t, ch, n});
                 s.jacket_sp = cmd.jacket_sp; s.duty = cmd.device_duty; s.side = cmd.side; s.output_on = cmd.output_on;
                 valve = valve || cmd.valve_open;
                 chiller = chiller || cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
             } else if (!run && !tuning && begun_[ch]) {
-                hw_.end_control(ch);         // 刚停下来的这一拍：关输出、断开这一路的两只继电器
-                begun_[ch] = false;
+                act[ch].end = true;          // 刚停下来的这一拍：关输出、断开这一路的两只继电器
                 s.duty = 0; s.output_on = false;
             }
             // 在控但这一拍没读到数：什么都不写，设备保持上一拍的输出；连续读不到由上面的计数停控
-        } catch (const std::exception& e) {
-            snap_.problem = std::string("写设备出错：") + e.what();
-            snap_.comm_ok = false;
+            s.running = run;
+            s.tuning = tuning;
+            s.mode = ctl_[ch].mode();
+            s.setpoint = s.tuning ? s.jacket_sp : ctl_[ch].setpoint();
+            s.setpoint_now = s.tuning ? s.jacket_sp : ctl_[ch].setpoint_now();
+            s.segment = ctl_[ch].segment_index();
+            s.segment_remaining_s = ctl_[ch].segment_remaining_s();
+            s.ramp_done = ctl_[ch].ramp_done();
+            s.profile_done = ctl_[ch].profile_done();
+            if (s.running && s.mode == ControlMode::Crystal) { s.profile = ctl_[ch].profile(); s.profile_start = ctl_[ch].profile_start(); }
+            else s.profile.clear();
         }
-        s.running = ctl_[ch].running();
-        s.tuning = tuner_[ch].active();
-        s.mode = ctl_[ch].mode();
-        s.setpoint = s.tuning ? s.jacket_sp : ctl_[ch].setpoint();
-        s.setpoint_now = s.tuning ? s.jacket_sp : ctl_[ch].setpoint_now();
-        s.segment = ctl_[ch].segment_index();
-        s.segment_remaining_s = ctl_[ch].segment_remaining_s();
-        s.ramp_done = ctl_[ch].ramp_done();
-        s.profile_done = ctl_[ch].profile_done();
-        if (s.running && s.mode == ControlMode::Crystal) { s.profile = ctl_[ch].profile(); s.profile_start = ctl_[ch].profile_start(); }
-        else s.profile.clear();
+        k_++;
     }
-    try {
-        hw_.set_water(valve, chiller);
-        snap_.valve_open = valve; snap_.chiller_run = chiller;
-    } catch (const std::exception& e) {
-        snap_.problem = std::string("写冷却水出错：") + e.what();
-        snap_.comm_ok = false;
+
+    // 往设备上写。出了锁，所以写的时候界面照样问得到状态、下得了命令
+    bool did_begin[2] = {false, false}, did_end[2] = {false, false};
+    std::string write_why;
+    for (int ch = 0; ch < 2; ch++) {
+        try {
+            if (act[ch].begin) { hw_.begin_control(ch); did_begin[ch] = true; }
+            if (act[ch].apply) hw_.apply(ch, act[ch].cmd);
+            if (act[ch].end) { hw_.end_control(ch); did_end[ch] = true; }
+        } catch (const std::exception& e) { write_why = std::string("写设备出错：") + e.what(); }
     }
-    k_++;
+    bool water_ok = true;
+    try { hw_.set_water(valve, chiller); }
+    catch (const std::exception& e) { water_ok = false; write_why = std::string("写冷却水出错：") + e.what(); }
+
+    std::lock_guard<std::mutex> g(m_);
+    // 「开控动作做过了」只在真做成了的时候才记下：begin_control 抛了的话下一拍要重来。
+    // 这中间要是来了一条「开始控温」（它把 begun_ 清成 false），这里也不会把它盖掉——
+    // 只有这一拍真调过 begin_control 的通道才记，而那种情况下设备本来就已经初始化好了
+    for (int ch = 0; ch < 2; ch++) {
+        if (did_begin[ch]) begun_[ch] = true;
+        if (did_end[ch]) begun_[ch] = false;
+    }
+    if (water_ok) { snap_.valve_open = valve; snap_.chiller_run = chiller; }
+    if (!write_why.empty()) { snap_.problem = write_why; snap_.comm_ok = false; }
 }
 
 void Station::run(const std::atomic<bool>& quit) {

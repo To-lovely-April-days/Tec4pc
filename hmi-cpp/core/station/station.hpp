@@ -2,6 +2,7 @@
 // 界面和 TCP 不直接碰控制器：下命令走这里的 start / stop / set_setpoint，看数据取 snapshot()，都是线程安全的。
 #pragma once
 #include "channel_controller.hpp"
+#include "device_health.hpp"
 #include "reactor_hardware.hpp"
 #include "../control/auto_tuner.hpp"
 #include <functional>
@@ -110,6 +111,10 @@ public:
     void restore_alarms(const std::vector<Alarm>& list, int next_id);
     // 墙上的钟。测试里换成假的
     std::function<double()> wall_clock;
+    // 搅拌 / pH / 进料这几台通不通：它们不在控温这条线上，由主程序把这个问法接进来。
+    // 「跑着跑着不答话了要报警」这件事只在 check_comm 一处做，免得同一件事在两个地方各报一次
+    std::function<std::vector<DeviceHealth>()> aux_health;
+    std::vector<DeviceHealth> health() const;    // 各台设备这会儿通不通（「通信设置」页上每行的状态）
     void set_setpoint(int ch, double setpoint);
     void stop(int ch);
     StationSnapshot snapshot() const;
@@ -126,6 +131,10 @@ private:
     void stop_locked(int ch, const std::string& why);
     void started_locked(int ch, const char* what);
     void check_safety(int ch, double t, const ReactorReadings& r);
+    void check_comm(double t, const std::vector<DeviceHealth>& now);
+    // 「某台设备通讯中断」这条报警：已经报过还没了结就不重复报
+    void note_comm_lost(double t, const std::string& key);
+    bool alarm_pending(const std::string& key) const;
     void trip(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args = {});
     void raise_locked(int ch, double t, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action);
     void check_cleared(bool ok, const ReactorReadings& r);
@@ -137,6 +146,8 @@ private:
     std::deque<std::pair<double, double>> rate_hist_[2];
     int next_alarm_ = 1;
     double tr_missing_since_[2] = {-1, -1};
+    std::vector<DeviceHealth> health_;       // 上一拍各台设备通不通（拿来比出「刚断的那一台」）
+    bool chiller_down_ = false;              // 冷水机这会儿不答话。正在用 TEC 制冷的通道要停（见 check_safety）
     std::deque<std::pair<double, double>> tr_hist_[2];
     ReactorHardware& hw_;
     ChannelConfig cfg_[2];

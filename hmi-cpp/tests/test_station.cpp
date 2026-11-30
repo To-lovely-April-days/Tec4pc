@@ -7,9 +7,13 @@
 #include "../io/fake_serial.hpp"
 #include "../io/modbus_rtu.hpp"
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <map>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 using namespace tec;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("失败 %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -252,6 +256,102 @@ int main() {
         for (int i = 0; i < 3; i++) st2.step();
         int newest = 0; for (auto& a : st2.alarms()) newest = std::max(newest, a.id);
         CHECK(newest == 42);
+    }
+
+    // ── 跑着跑着某台设备不答话了：要报警；冷水机断了而且正在制冷，就立刻停 ──
+    // 现场 2026-11-30：自整定做着，冷水机和几台别的断了，屏上一句话都没有
+    {
+        struct Hw : ReactorHardware {
+            ReactorReadings r;
+            std::vector<DeviceHealth> h;
+            ReactorReadings read() override { return r; }
+            void begin_control(int) override {}
+            void apply(int, const ChannelCommand&) override {}
+            void end_control(int) override {}
+            void set_water(bool, bool) override {}
+            std::vector<DeviceHealth> health() const override { return h; }
+        } hw;
+        hw.r.tj[0] = hw.r.tj[1] = 25; hw.r.tr[0] = 25.0; hw.r.tr[1] = 25.0;
+        hw.h = {{"chiller", true, ""}, {"stir1", true, ""}};
+        Station st(hw, table, cfg);
+        auto newest = [](const std::vector<Alarm>& v) { Alarm b; for (auto& a : v) if (a.id > b.id) b = a; return b; };
+        auto cleared_of = [&](const char* key) { bool c = false; for (auto& a : st.alarms()) if (a.key == key) c = a.cleared; return c; };
+
+        // 两个通道都闲着：只记状态，不报警（一开机对着一台没上电的设备弹窗没有意义）
+        hw.h[0].ok = false; hw.h[0].why = "超时";
+        st.step();
+        CHECK(st.alarms().empty());
+        { bool down = false; for (auto& x : st.health()) if (x.key == "chiller") down = !x.ok; CHECK(down); }
+        hw.h[0].ok = true; st.step();
+
+        // 加热中（加热棒升温用不着冷却水）：冷水机断了报警，但不停控
+        st.start(0, ControlMode::Jacket, 60.0);
+        for (int i = 0; i < 6; i++) st.step();
+        CHECK(st.snapshot().ch[0].running && st.alarms().empty());
+        hw.h[0].ok = false; st.step();
+        { const Alarm a = newest(st.alarms()); CHECK(a.key == "comm:chiller" && a.ch == -1 && a.title == "冷水机通讯中断"); }
+        CHECK(st.snapshot().ch[0].running && st.alarms().size() == 1);
+        st.step();
+        CHECK(st.alarms().size() == 1);                     // 还挂着的那条不会每拍再报一遍
+        hw.h[0].ok = true; st.step();
+        CHECK(cleared_of("comm:chiller"));                  // 又答话了：情况没了
+        st.ack_alarm(-1);
+
+        // 搅拌断了：报警，控温继续
+        hw.h[1].ok = false; hw.h[1].why = "超时"; st.step();
+        { const Alarm a = newest(st.alarms()); CHECK(a.key == "comm:stir1" && a.title == "工位 A 搅拌器通讯中断" && a.action == "只是报警，控温继续"); }
+        CHECK(st.snapshot().ch[0].running);
+        hw.h[1].ok = true; st.step(); st.ack_alarm(-1);
+
+        // 正用 TEC 制冷时冷水机断了：立刻停这一路（水温也读不到了，「冷媒过热」那条等不到）
+        st.stop(0); st.step();
+        st.start(0, ControlMode::Jacket, -30.0);
+        bool cooling = false;
+        for (int i = 0; i < 200 && !cooling; i++) { st.step(); const auto c0 = st.snapshot().ch[0]; cooling = c0.side == HeatSide::Tec && c0.output_on && c0.duty > 0; }
+        CHECK(cooling);
+        hw.h[0].ok = false; st.step();
+        CHECK(!st.snapshot().ch[0].running);
+        { const Alarm a = newest(st.alarms()); CHECK(a.key == "comm:chiller" && a.action == "正在用 TEC 制冷的通道停止控温，搅拌保持"); }
+    }
+
+    // ── 读设备慢的时候，下命令和取状态不能被拖住 ──
+    // 现场 2026-11-30：自整定中几台设备断了，一拍要等一两秒的超时，点「结束」结束不了——
+    // 触摸屏对本机的问答只等 800 ms，等不到就当核心掉线了
+    {
+        struct SlowHw : ReactorHardware {
+            ReactorReadings r;
+            std::mutex m;
+            std::condition_variable cv;
+            bool hold = false, in_read = false;
+            ReactorReadings read() override {
+                std::unique_lock<std::mutex> g(m);
+                in_read = true;
+                cv.notify_all();
+                cv.wait(g, [&] { return !hold; });
+                return r;
+            }
+            void begin_control(int) override {}
+            void apply(int, const ChannelCommand&) override {}
+            void end_control(int) override {}
+            void set_water(bool, bool) override {}
+        } sh;
+        sh.r.tj[0] = sh.r.tj[1] = 25; sh.r.tr[0] = 25.0; sh.r.tr[1] = 25.0;
+        Station st(sh, table, cfg);
+        st.start(0, ControlMode::Jacket, 40.0);
+        st.step();
+        { std::lock_guard<std::mutex> g(sh.m); sh.hold = true; sh.in_read = false; }
+        std::thread th([&] { st.step(); });
+        { std::unique_lock<std::mutex> g(sh.m); sh.cv.wait(g, [&] { return sh.in_read; }); }   // 节拍线程这会儿卡在读设备里
+        const auto t0 = std::chrono::steady_clock::now();
+        st.stop(0);
+        const StationSnapshot sn2 = st.snapshot();
+        const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(waited < 0.2);                         // 立刻就回来了，没等那一拍读完
+        CHECK(sn2.t >= 0);
+        { std::lock_guard<std::mutex> g(sh.m); sh.hold = false; }
+        sh.cv.notify_all();
+        th.join();
+        CHECK(!st.snapshot().ch[0].running);         // 那条「停」也真生效了
     }
 
     std::printf(fails ? "\n%d 项失败\n" : "整机节拍与硬件绑定：全部通过\n", fails);

@@ -7,7 +7,7 @@
 | 目录 | 是什么 |
 |---|---|
 | `core/control/` | 控温算法。`outer_loop` 外环（按实测实时算夹套目标，含快速升温）、`inner_loop` 内环 PID + 双向挡输出、`gain_table` 增益表 |
-| `core/station/` | `channel_controller`：一个工位的控温主循环，把外环、内环、执行机构串成每 0.5 s 一拍；不碰硬件，读数进、命令出 |
+| `core/station/` | `channel_controller`：一个工位的控温主循环，把外环、内环、执行机构串成每 0.5 s 一拍；不碰硬件，读数进、命令出。`station` 是整机的节拍和安全联锁（报警表在这儿），`device_health` 是「哪台设备这会儿不通」 |
 | `core/sequence/` | 任务序列引擎（最多 6 步，八种步骤） |
 | `core/data/` | 数据记录和导出（每炉一个文件夹、csv）、配方库、设置存盘（json） |
 | `core/app/` | `core_app`：控制核心，一行一条 json 的命令入口；`real_devices`：按设置把真设备建起来 |

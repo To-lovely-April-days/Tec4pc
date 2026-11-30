@@ -251,12 +251,15 @@ void tune_dlg_refresh() {
     const json& ts = v.tune_st;
     const bool active = ts.value("active", false);
     const std::string ph = ts.value("phase", "idle");
+    // 收尾（cooldown）：出力已经是 0 了，水阀还要留 30 s 等冷水机停稳（转着关阀会憋泵）。
+    // 这一段 active 还是真的，可不能再写「整定运行中」——人看着没变化就会再点一次「结束」（用户 2026-11-30）
+    const bool winding = ph == "cooldown";
     const double prog = active ? ts.value("progress", 0.0) : (ph == "done" ? 1.0 : 0.0);
 
     const uint32_t bdg_bg = active ? 0xE3F2FD : ph == "done" ? 0xE6F7EF : ph == "failed" ? 0xFDECEC : 0xE8EEF5;
     const uint32_t bdg_fg = active ? 0x00559C : ph == "done" ? 0x007A5A : ph == "failed" ? 0xD64545 : 0x4F5B67;
     if (lv_obj_t* b = u.box("td.badge")) bg(b, bdg_bg, 255);
-    u.set_text("td.badge.t", active ? "整定运行中" : ph == "done" ? "整定已完成" : ph == "failed" ? "整定未成功" : ph == "aborted" ? "已中止" : "待启动");
+    u.set_text("td.badge.t", winding ? "正在收尾" : active ? "整定运行中" : ph == "done" ? "整定已完成" : ph == "failed" ? "整定未成功" : ph == "aborted" ? "已中止" : "待启动");
     u.set_text_color("td.badge.t", bdg_fg);
 
     const std::string note = ts.value("note", std::string());
@@ -313,8 +316,8 @@ void tune_dlg_refresh() {
     u.set_text_raw("td.msg", tds.msg);
     u.set_text_color("td.msg", tds.msg_ok ? 0x007A5A : 0xE5484D);
     u.set_text("td.close.t", active ? "后台运行" : "关闭窗口");
-    if (lv_obj_t* rb = u.box("td.run.btn")) bg(rb, active ? 0xE5484D : 0x007A5A, 255);
-    u.set_text("td.run.t", active ? "中止自整定" : "开始自整定");
+    if (lv_obj_t* rb = u.box("td.run.btn")) bg(rb, winding ? 0x8792A0 : active ? 0xE5484D : 0x007A5A, 255);
+    u.set_text("td.run.t", winding ? "正在收尾…" : active ? "中止自整定" : "开始自整定");
 }
 
 void open_tune_dlg() {
@@ -392,6 +395,14 @@ bool pid_action(const std::string& a) {
             return true;
         }
         if (a == "pt:run") {
+            // 收尾那 30 s 里再点一下不发第二条中止：那会把水路收尾的计时清零，一点一续
+            //（见 core/control/auto_tuner.cpp 的 abort）
+            if (v.tune_st.value("phase", std::string()) == "cooldown") {
+                tds.msg_ok = true;
+                tds.msg = ui::tr("正在安全关断输出，等水路收尾完就结束了");
+                tune_dlg_refresh();
+                return true;
+            }
             if (active) {
                 const json r = ask({{"cmd", "tune.stop"}, {"ch", ci + 1}});
                 tds.msg_ok = r.value("ok", false);

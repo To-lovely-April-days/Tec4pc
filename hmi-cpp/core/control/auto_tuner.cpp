@@ -137,6 +137,14 @@ void AutoTuner::enter_cooldown(TunePhase final_after_water, const std::string& r
 
 void AutoTuner::abort() {
     if (!active()) return;
+    // 已经在收尾了就只记一句话，**不要再 enter_cooldown**：那会把 phase_t_ 清零，
+    // 30 s 的水路收尾从头再数一遍。屏上这 30 s 里还写着「整定运行中」，人自然会再点一下「结束」，
+    // 于是每点一次就续 30 s，看着就是「怎么点都结束不了」（用户 2026-11-30 遇到的）
+    if (phase_ == TunePhase::Cooldown) {
+        after_cooldown_ = TunePhase::Aborted;
+        note_ = "已中止自整定，正在安全关断输出";
+        return;
+    }
     enter_cooldown(TunePhase::Aborted, "已中止自整定，正在安全关断输出");
 }
 

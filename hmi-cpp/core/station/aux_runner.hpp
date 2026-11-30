@@ -9,6 +9,7 @@
 //             （原来的程序里 pH 反馈只有参数定义、没有实现，「往哪边推」这条是 2026-11-24 新定的，等用户确认）
 #pragma once
 #include "../sequence/sequence.hpp"
+#include "device_health.hpp"
 #include <mutex>
 #include <optional>
 #include <string>
@@ -28,6 +29,8 @@ public:
     virtual FeedReading read_feed() = 0;
     virtual void set_pump_rate(int pump, double ml_min) = 0;   // pump：1 / 2
     virtual void set_pump(int pump, bool on) = 0;
+    // 这几台设备现在通不通（见 station/device_health.hpp）。默认什么都不报：测试里的假硬件不管这件事
+    virtual std::vector<DeviceHealth> health() const { return {}; }
 };
 
 struct AuxConfig {
@@ -62,6 +65,9 @@ public:
     double dose_progress(int ch) const;
     AuxSnapshot snapshot() const;
     void step(double t);                              // 每秒调一次
+    // 搅拌 / pH / 进料现在通不通。控温节拍每拍取一次，交给 Station 去报警（报警表在那边）。
+    // 和 step() 在同一个线程里调，所以不用锁
+    std::vector<DeviceHealth> health() const { return hw_.health(); }
 
 private:
     struct Job { bool active = false; DoseParams p; double t0 = 0, total0 = 0; bool have_total0 = false, pump_on = false; int dir = 0; };

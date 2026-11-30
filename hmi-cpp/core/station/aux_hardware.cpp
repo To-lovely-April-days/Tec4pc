@@ -86,6 +86,17 @@ void RealAuxHardware::set_pump_rate(int pump, double ml_min) {
     feed_->set_pump_setpoint(pump, ml_min);
 }
 
+// 哪几台现在不通。只报接了的那几台：没配的指针是空的，不该在表上说它「中断」
+std::vector<DeviceHealth> RealAuxHardware::health() const {
+    std::vector<DeviceHealth> out;
+    for (int ch = 0; ch < 2; ch++)
+        if (stir_[ch]) out.push_back({std::string("stir") + std::to_string(ch + 1), !gate_stir_[ch].down(), gate_stir_[ch].why()});
+    for (int ch = 0; ch < 2; ch++)
+        if (ph_[ch]) out.push_back({std::string("ph") + std::to_string(ch + 1), !gate_ph_[ch].down(), gate_ph_[ch].why()});
+    if (feed_) out.push_back({"feed", !gate_feed_.down(), gate_feed_.why()});
+    return out;
+}
+
 void RealAuxHardware::set_pump(int pump, bool on) {
     if (!feed_) throw std::runtime_error("没有接进料系统");
     feed_->set_pump(pump, on);

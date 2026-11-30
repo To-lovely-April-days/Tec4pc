@@ -151,6 +151,8 @@ CoreApp::CoreApp(ReactorHardware& hw, AuxHardware& aux, const std::string& data_
     cfg_[1] = make_channel_cfg(1);
     station_ = std::make_unique<Station>(hw, table_[0], table_[1], cfg_[0], cfg_[1]);
     aux_ = std::make_unique<AuxRunner>(aux, settings_.aux);
+    // 搅拌 / pH / 进料通不通也交给 Station 一起看：报警表在那边，一处报就不会同一件事报两遍
+    station_->aux_health = [this]() { return aux_->health(); };
     // 事件日志和报警记录：盘上的读回来。没了结的报警（没确认、或者情况还在）重启以后还要摆出来，
     // id 接着上次的往下发，PC 那边按 id 认的东西不会乱
     events_ = std::make_unique<EventLog>(data_dir);
@@ -970,6 +972,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                                     (pc_.who == cj.value("address", std::string()) || pc_.who == cj.value("name", std::string()));
                 }
                 r["devices"] = json::array();
+                const std::vector<DeviceHealth> live = station_->health();
                 for (auto& d : settings_.devices) {
                     json one = {{"key", d.key}, {"label", d.label}, {"enabled", d.enabled}, {"port", d.port}, {"usb_id", d.usb_id}, {"usb_name", d.usb_name}, {"baud", d.baud}, {"parity", std::string(1, d.parity)}, {"stop_bits", d.stop_bits}, {"station", d.station}, {"poll_ms", d.poll_ms},
                                 {"state", !d.enabled ? "off" : r["sim"].get<bool>() ? "sim" : "unknown"}, {"problem", ""}, {"problem_t", ""}, {"problem_args", json::array()}};
@@ -983,6 +986,11 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                     else if (extra.contains("status")) for (auto& s2 : extra["status"]) if (s2.value("key", "") == d.key && d.enabled) { one["state"] = !s2.value("ok", false) ? "fail" : s2.value("problem", std::string()).empty() ? "ok" : "warn";
                                                                                                         one["problem"] = s2.value("problem", "");
                                                                                    one["problem_t"] = s2.value("problem_t", ""); one["problem_args"] = s2.contains("problem_args") ? s2["problem_args"] : json::array(); }
+                    // 开机时连上了、跑着跑着不答话了：这一行要说现在的事。原来只有开机那一刻的结果，
+                    // 所以线松了、设备断电了，屏上照样写着「正常」（用户 2026-11-30）
+                    if (!retouched)
+                        for (const DeviceHealth& h : live)
+                            if (h.key == d.key && !h.ok && one["state"] == "ok") { one["state"] = "lost"; one["why"] = h.why; }
                     r["devices"].push_back(one);
                 }
             }

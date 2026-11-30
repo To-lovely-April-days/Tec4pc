@@ -586,6 +586,16 @@ PID自整定	PID auto-tune
 开始夹套控温	Jacket control started						
 停止控温，搅拌保持	Control stopped, stirring kept						
 安全联锁：	Safety interlock: 						
+冷水机通讯中断	Chiller comms lost						
+釜内温度探头通讯中断	Reactor probe comms lost						
+工位 A 搅拌器通讯中断	Station A stirrer comms lost						
+工位 B 搅拌器通讯中断	Station B stirrer comms lost						
+工位 A pH 电极通讯中断	Station A pH probe comms lost						
+工位 B pH 电极通讯中断	Station B pH probe comms lost						
+进料系统通讯中断	Feed system comms lost						
+正在用 TEC 制冷的通道停止控温，搅拌保持	Channels cooling with TEC stop, stirring continues						
+只是报警，控温继续	Alarm only, control continues						
+安全联锁：冷水机通讯中断，已停止制冷	Interlock: chiller comms lost, cooling stopped						
 冷媒温度过高 {0} ℃（上限 {1} ℃，TEC 的热排不出去）	Coolant {0} ℃ > limit {1} ℃ (TEC cannot reject heat)						
 Tj 超过上限 {0} ℃（实测 {1} ℃）	Tj above the {0} ℃ limit (measured {1} ℃)						
 Tj 低于下限 {0} ℃（实测 {1} ℃）	Tj below the {0} ℃ limit (measured {1} ℃)						
@@ -692,6 +702,7 @@ Tr 探头	Tr probe
 对外通信 · 断线超时	External link · timeout						
 还没拿到控制核心的设备清单	No device list from the control core yet						
 没连上	Not connected						
+通讯中断	Comm lost						
 连上了，但设置不对	Connected, wrong setting						
 改过了，重启核心后生效	Changed — restart the core						
 仿真（没连真设备）	Simulated						
@@ -838,6 +849,7 @@ Tr 通道1	Tr ch 1
 关闭窗口	Close						
 开始自整定	Start Auto-tune						
 通道 {0} · 一键两段式自整定	Channel {0} · Two-stage Auto-tune						
+正在收尾	Finishing						
 整定运行中	Tuning						
 整定已完成	Completed						
 整定未成功	Failed						
@@ -854,12 +866,14 @@ TEC 制冷 {0} %	TEC cooling {0} %
 上次整定时间：{0}（两工位增益表与硬件参数各自独立保存）	Last tuned {0} (each station keeps its own gain table and hardware settings)						
 跑完自动更新本通道 8 行增益表与外环参数并存盘，无需重启直接生效	When it finishes, this channel's gain table and outer-loop settings are saved and take effect at once						
 后台运行	Run in bg						
+正在收尾…	Finishing…						
 表是空的	Table is empty						
  · 加热比 {0}	 · Heat ratio {0}						
 正在自整定中，如需修改参数请先中止	Auto-tune is running — stop it before changing anything						
 自整定 · 最高加热温度	Auto-tune · top heating temperature						
 自整定 · 最低制冷温度	Auto-tune · bottom cooling temperature						
 自整定 · 加热阶跃出力	Auto-tune · heater step output						
+正在安全关断输出，等水路收尾完就结束了	Shutting down safely, it ends when the water loop finishes						
 已发送中止指令，正在安全关断输出	Abort sent; shutting off safely						
 中止失败	Could not stop it						
 已启动两段式自整定	Two-stage auto-tune started						

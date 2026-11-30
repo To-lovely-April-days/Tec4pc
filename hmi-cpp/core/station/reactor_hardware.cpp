@@ -14,7 +14,11 @@ void RealReactorHardware::relay(int index, bool closed) { io_.set_relay(index, c
 
 ReactorReadings RealReactorHardware::read() {
     ReactorReadings r;
-    const Rd105Snapshot s = rd_.read_snapshot();
+    Rd105Snapshot s;
+    // 温控器读不到照旧往上抛（Station 连着几拍收不到就停控）。这里只多记一句「通不通」，
+    // 好让「通信设置」页上温控器那一行说的是现在的事，不是开机那一刻的事
+    try { s = rd_.read_snapshot(); rd_ok_ = true; rd_why_.clear(); }
+    catch (const std::exception& e) { rd_ok_ = false; rd_why_ = e.what(); throw; }
     r.tj[0] = s.temp_c[0]; r.tj[1] = s.temp_c[1]; r.board_c = s.internal_c;
     if (yudian_ && gate_tr_.resting()) {
         r.problem = std::string("釜内探头读不到：") + gate_tr_.why();
@@ -40,6 +44,15 @@ ReactorReadings RealReactorHardware::read() {
         r.coolant_c = coolant_;
     }
     return r;
+}
+
+// 哪几台现在不通。只报接了的那几台：没配冷水机 / 没配釜内探头的，指针是空的，不该在表上说它「中断」
+std::vector<DeviceHealth> RealReactorHardware::health() const {
+    std::vector<DeviceHealth> out;
+    out.push_back({"rd105", rd_ok_, rd_why_});
+    if (yudian_) out.push_back({"tr", !gate_tr_.down(), gate_tr_.why()});
+    if (chiller_) out.push_back({"chiller", !gate_coolant_.down(), gate_coolant_.why()});
+    return out;
 }
 
 void RealReactorHardware::begin_control(int ch) {
