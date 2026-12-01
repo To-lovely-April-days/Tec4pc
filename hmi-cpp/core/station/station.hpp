@@ -110,6 +110,11 @@ public:
     std::vector<int> ack_alarm(int id, const std::string& by = std::string());
     // 报警的变化（报出来、情况没了、被确认），按发生的顺序。核心每一拍取走一次去存盘
     std::vector<AlarmChange> take_alarm_changes();
+    // 核心自己报的报警（不是安全层的联锁）：电脑断开、设备自己收尾之类。stopped = 这一条有没有停控温。
+    // 同一个 key 还挂着没了结就不再报一条新的
+    void raise_alarm(int ch, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action, bool stopped);
+    // 核心报的那条「情况没了」（比如电脑又连上了）。安全层自己那些 key 由 check_cleared 管，不走这里
+    void clear_alarm(const std::string& key);
     // 开机时把存盘的报警放回来（还没了结的 + 最近的一些），id 从 next_id 接着往下发
     void restore_alarms(const std::vector<Alarm>& list, int next_id);
     // 墙上的钟。测试里换成假的

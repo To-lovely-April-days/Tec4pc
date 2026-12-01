@@ -58,7 +58,7 @@ Target target_from(const json& j) {
 const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "runs.files", "runs.read", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "net.status", "hello", "auth.status"};
 
 // PC 那边按这张表判断「这台设备的核心认不认得这几条命令」，老版本的核心没有这一项
-const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "net", "tls1.2", "seq.edit_paused", "users"};
+const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "net", "tls1.2", "seq.edit_paused", "users", "flow"};
 
 // 一条报警交给外面的样子。触摸屏用的那几样（id t ch title title_t args action acked）原样保留；
 // 新加的是 PC 要的：稳定的 key、了结没有、几点报的 / 几点没的 / 几点谁确认的。
@@ -238,6 +238,7 @@ void CoreApp::tick() {
     std::lock_guard<std::mutex> g(m_);
     check_tune_done(s.t);
     for (int c = 0; c < 2; c++) ch_[c].seq->tick(s.t);
+    flow_watch(s.t);
     for (auto& e : station_->take_events())
         if (e.ch >= 0 && ch_[e.ch].rec->active()) ch_[e.ch].rec->event(e.t - ch_[e.ch].rec_t0, e.text.find("安全联锁") != std::string::npos ? "报警" : "设备", e.text);
     drain_alarms();
@@ -320,11 +321,60 @@ std::string CoreApp::state_json() {
             {"seq", {{"state", seq_state_name(q.state)}, {"index", q.index}, {"count", q.count}, {"step_progress", q.step_progress}, {"step_elapsed_s", q.step_elapsed_s},
                      {"total_elapsed_s", q.total_elapsed_s}, {"note", q.note}}},
             {"run", ch_[c].rec->active() ? json(ch_[c].run_name) : json(nullptr)},
+            {"flow", flow_json(c, s.t)},
         });
     }
     j["feed"] = {{"ok", a.feed.ok}, {"total_ml", {a.feed.total_ml[0], a.feed.total_ml[1]}}, {"flow_ml_min", {a.feed.flow_ml_min[0], a.feed.flow_ml_min[1]}},
                  {"on", {a.feed.on[0], a.feed.on[1]}}, {"alarm", a.feed.alarm_text}};
     return j.dump();
+}
+
+// ── Helm 接管的工位：电脑断了怎么办（用户 2026-12-01 定的）──
+// 超过「断线超时」（通信设置，默认 10 s）没收到那台电脑的任何东西：报警，设备做完手上这一步就保持着，等它重连。
+// 等了这个流程自己的「等重连」时长（默认 5 min）还没连上：设备自己收尾——回到这个流程的安全温度。
+// 电脑之后连回来，从 state 里的 flow.link = self_ended 知道设备已经收过尾，按「中途停止」处理，不会接着往下跑
+void CoreApp::flow_watch(double t) {
+    for (int c = 0; c < 2; c++) {
+        Chan::Flow& F = ch_[c].flow;
+        if (!F.on) continue;
+        const std::string n = std::to_string(c + 1);
+        if (F.link == Chan::Flow::Link::Ok && t - F.last_seen > settings_.tcp.timeout_s) {
+            F.link = Chan::Flow::Link::Lost;
+            F.lost_since = t;
+            station_->raise_alarm(c, "pc:" + n, "电脑断开：Helm 的流程「{0}」保持在当前状态，等 {1} 分钟重连", {F.name, num_text(F.wait_s / 60.0)},
+                                  "保持当前温度和搅拌，等电脑重连", false);
+            note_event(c, "core", "", "flow.link_lost", {F.name, num_text(F.wait_s / 60.0)});
+        }
+        // 电脑断着的时候触摸屏上已经有人按过停、接过手：人在跟前管着，设备就不再自己把目标改去安全温度了（报警留着）
+        else if (F.link == Chan::Flow::Link::Lost && F.local_action.empty() && t - F.lost_since >= F.wait_s) {
+            F.ended_why = "电脑断开 " + num_text(F.wait_s / 60.0) + " min 没连上";
+            flow_safe_stop(c, t, F.ended_why);
+            F.link = Chan::Flow::Link::SelfEnded;
+            station_->raise_alarm(c, "pcsafe:" + n, "电脑断开 {0} 分钟没连上：设备已回到安全温度 {1} ℃", {num_text(F.wait_s / 60.0), num_text(F.safe_temp)},
+                                  "停加料，转到安全温度，搅拌保持", false);
+        }
+    }
+}
+
+void CoreApp::flow_safe_stop(int c, double t, const std::string& why) {
+    Chan::Flow& F = ch_[c].flow;
+    ch_[c].seq->abandon(t, why.empty() ? std::string("中途停止，已转到安全温度") : why);
+    aux_->stop_dose(c);
+    // 控温设备没连上、正在自整定：转不过去，就只停加料（报警和事件照记，人得来看）
+    if (offline_reason.empty() && !station_->snapshot().ch[c].tuning && !table_[c].rows().empty()) station_->start(c, ControlMode::Reactor, Target{F.safe_temp});
+    note_event(c, "core", "", "flow.safe_stop", {why, num_text(F.safe_temp)});
+    if (ch_[c].rec->active()) ch_[c].rec->event(t - ch_[c].rec_t0, "设备", "收尾：转到安全温度 " + num_text(F.safe_temp) + " ℃");
+}
+
+json CoreApp::flow_json(int c, double t) const {
+    const Chan::Flow& F = ch_[c].flow;
+    if (!F.on) return nullptr;
+    const char* link = F.link == Chan::Flow::Link::Ok ? "ok" : F.link == Chan::Flow::Link::Lost ? "lost" : "self_ended";
+    json j = {{"name", F.name}, {"label", F.label}, {"owner", F.owner}, {"safe_temp", F.safe_temp}, {"reconnect_wait_s", F.wait_s}, {"link", link}};
+    if (F.link == Chan::Flow::Link::Lost) { j["lost_s"] = t - F.lost_since; j["wait_left_s"] = std::max(0.0, F.wait_s - (t - F.lost_since)); }
+    j["local"] = F.local_action.empty() ? json(nullptr) : json{{"action", F.local_action}, {"who", F.local_who}};
+    j["ended_why"] = F.ended_why.empty() ? json(nullptr) : json(F.ended_why);
+    return j;
 }
 
 // ── 命令清单 ──
@@ -342,7 +392,9 @@ std::string CoreApp::state_json() {
 //   trend.get ch [after] [max]（最近 3 小时的读数，2 秒一点，趋势曲线用）
 //   profile.get ch   profile.set ch segments[…]（手动结晶曲线，存盘；temp.profile 不带 segments 就用它）
 //   seq.get ch    seq.load ch steps[…]      seq.start ch [name]          seq.end ch        seq.confirm ch
-//   seq.pause ch  seq.resume ch
+//   seq.pause ch  seq.resume ch   seq.finish_step ch [index]（提前结束这一步：停在当时的温度上，接着做下一步）
+//   flow.begin ch name [safe_temp reconnect_wait_s]   flow.step ch step{…} [label]   flow.end ch [outcome(done|stopped) why]   flow.ack ch
+//     Helm 接管这个工位跑带仪器 / 逻辑的流程：一次下一步，设备做完就保持；电脑断了先报警保持，等久了自己回安全温度（只收 PC 的）
 //   recipe.list   recipe.get name           recipe.save name steps[…]    recipe.delete name
 //   alarm.list    alarm.ack [id]            limits.get ch                limits.set ch tr_min tr_max rate_max_k_per_min
 //   settings.get  settings.set {…}（通信参数改了要重启控制核心才生效）
@@ -517,6 +569,22 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
     const std::string cmd = q.value("cmd", "");
     json r;
     try {
+        // Helm 接管着工位时，那台电脑说的任何一句（读状态也算）都说明它还在
+        if (remote) {
+            std::lock_guard<std::mutex> g(m_);
+            const double now = station_->snapshot().t;
+            for (int k = 0; k < 2; k++) {
+                Chan::Flow& F = ch_[k].flow;
+                if (!F.on || F.owner != from) continue;
+                F.last_seen = now;
+                if (F.link == Chan::Flow::Link::Ok) continue;
+                station_->clear_alarm("pc:" + std::to_string(k + 1));
+                if (F.link == Chan::Flow::Link::Lost) {
+                    F.link = Chan::Flow::Link::Ok;
+                    note_event(k, "core", "", "flow.link_back", {F.name});
+                }
+            }
+        }
         // PC 自报家门：之后顶栏那块牌子上写的就是这个名字，没报过就写它的地址
         if (cmd == "hello") {
             std::lock_guard<std::mutex> g(m_);
@@ -543,7 +611,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
         else {
             std::lock_guard<std::mutex> g(m_);
             const int c = q.value("ch", 1) - 1;                       // 命令里通道从 1 数
-            const bool needs_ch = cmd.rfind("temp.", 0) == 0 || cmd.rfind("stir.", 0) == 0 || cmd.rfind("dose.", 0) == 0 || cmd.rfind("seq.", 0) == 0 || cmd.rfind("limits.", 0) == 0 || cmd.rfind("tune.", 0) == 0 || (q.contains("ch") && cmd.rfind("gains.", 0) == 0);
+            const bool needs_ch = cmd.rfind("temp.", 0) == 0 || cmd.rfind("stir.", 0) == 0 || cmd.rfind("dose.", 0) == 0 || cmd.rfind("seq.", 0) == 0 || cmd.rfind("limits.", 0) == 0 || cmd.rfind("tune.", 0) == 0 || cmd.rfind("flow.", 0) == 0 || (q.contains("ch") && cmd.rfind("gains.", 0) == 0);
             const double t = station_->snapshot().t;
             // 这一炉自己的记录里那句「谁：做了什么」：触摸屏上登录着人就写他的姓名
             const std::string who = remote ? "PC" : (from != "core" && op()) ? op()->name : "触摸屏";
@@ -568,11 +636,17 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             if (cmd.rfind("auth.", 0) == 0 || cmd.rfind("user.", 0) == 0) r = handle_auth(cmd, q, remote, from);
             else if ((needs_ch || q.contains("ch")) && (c < 0 || c > 1)) r = fail("通道只能是 1 或 2");
             // 序列或自整定在跑的时候，手动的控温 / 搅拌 / 加料命令要受控
-            else if (!offline_reason.empty() && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "seq.start" || cmd == "tune.start"))
+            // Helm 接管着这个工位、电脑也连着：触摸屏上不能另起炉灶（步骤在 Helm 里改），但「停」照样能按（安全优先）。
+            // 电脑断了、或者已经有人在屏上按过停 / 接过手，就不拦了——不能让一台连不上的电脑把现场锁死
+            else if (!remote && from != "core" && c >= 0 && c < 2 && ch_[c].flow.on && ch_[c].flow.link == Chan::Flow::Link::Ok && ch_[c].flow.local_action.empty() &&
+                     (cmd == "seq.load" || cmd == "seq.start" || cmd == "seq.resume" || cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" ||
+                      cmd == "temp.setpoint" || cmd == "dose.start" || cmd == "tune.start"))
+                r = fail(compose("Helm 正在控制这个工位（「{0}」）：步骤在 Helm 里改；要停就点「停止」", {val(ch_[c].flow.name)}));
+            else if (!offline_reason.empty() && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "seq.start" || cmd == "tune.start" || cmd == "flow.step"))
                 r = fail(offline_reason);
-            else if (c >= 0 && c < 2 && table_[c].rows().empty() && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "seq.start"))
+            else if (c >= 0 && c < 2 && table_[c].rows().empty() && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "seq.start" || cmd == "flow.step"))
                 r = fail("增益表一行都没读到：内环没有 PID 参数，出力会一直是 0。先在「PID 整定」页自整定或导入增益表");
-            else if (tune_busy && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "temp.setpoint" || cmd == "temp.stop" || cmd == "seq.start"))
+            else if (tune_busy && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "temp.setpoint" || cmd == "temp.stop" || cmd == "seq.start" || cmd == "flow.begin" || cmd == "flow.step"))
                 r = fail("这个通道正在做 PID 自整定，先中止自整定再操作");
             else if (seq_busy && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "temp.setpoint" || cmd == "temp.stop" || cmd == "dose.start" || cmd == "tune.start"))
                 r = fail("这个通道正在跑序列，先结束序列再手动操作");
@@ -682,6 +756,81 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             else if (cmd == "seq.pause") { if (!ch_[c].seq->pause(t)) r = fail("这个通道的序列没在跑，暂停不了"); else note("暂停序列"); }
             else if (cmd == "seq.resume") { if (!ch_[c].seq->resume(t)) r = fail("这个通道的序列没有暂停着"); else note("继续序列"); }
             else if (cmd == "seq.confirm") { ch_[c].seq->confirm(); note("确认继续"); }
+            // 提前结束这一步（Helm 的条件成立了）：带了 index 就核一下，免得电脑那边慢了一拍、这一步早就过去了，结果把下一步给结束了
+            else if (cmd == "seq.finish_step") {
+                const SeqStatus qs = ch_[c].seq->status();
+                if (q.contains("index") && q["index"].is_number_integer() && q["index"].get<int>() != qs.index) r = fail("要结束的那一步已经过去了");
+                else if (!ch_[c].seq->finish_step(t)) r = fail("这个通道的序列没在跑，没有可以结束的步");
+                else note("提前结束第 " + std::to_string(qs.index + 1) + " 步");
+            }
+            // ── Helm 接管工位（用户 2026-12-01 定的）──
+            else if (cmd == "flow.begin") {
+                Chan::Flow& F = ch_[c].flow;
+                const SafetyLimits L = station_->limits(c);
+                const double safe = q.contains("safe_temp") && q["safe_temp"].is_number() ? q["safe_temp"].get<double>() : settings_.safe_temp[c];
+                const double wait = q.contains("reconnect_wait_s") && q["reconnect_wait_s"].is_number() ? q["reconnect_wait_s"].get<double>() : static_cast<double>(settings_.tcp.reconnect_wait_s);
+                const std::string name = q.contains("name") && q["name"].is_string() ? q["name"].get<std::string>() : std::string();
+                if (!remote) r = fail("流程只能由电脑上的 Helm 接管");
+                else if (name.empty()) r = fail("没给流程名（name）");
+                else if (F.on && F.owner != from && F.link == Chan::Flow::Link::Ok) r = fail("这个工位正被另一台电脑上的 Helm 接管着");
+                else if (seq_busy) r = fail("这个通道正在跑序列，先结束再交给 Helm");
+                else if (!std::isfinite(safe) || safe < L.tr_min || safe > L.tr_max)
+                    r = fail(compose("安全温度 {0} ℃ 不在这个工位的限值 {1} … {2} ℃ 之内", {val(num_text(safe)), val(num_text(L.tr_min)), val(num_text(L.tr_max))}));
+                else if (!std::isfinite(wait) || wait < 10 || wait > 3600) r = fail("电脑断开后等重连要在 10 秒到 60 分钟之间");
+                else {
+                    station_->clear_alarm("pc:" + std::to_string(c + 1));
+                    F = Chan::Flow();
+                    F.on = true; F.name = name; F.owner = from; F.safe_temp = safe; F.wait_s = wait; F.last_seen = t;
+                    begin_run(c, name, t);
+                    note_event(c, ev_src, ev_who, "flow.begin", {name, num_text(safe), num_text(wait / 60.0)});
+                }
+            }
+            else if (cmd == "flow.step") {
+                Chan::Flow& F = ch_[c].flow;
+                std::vector<Step> one;
+                if (!F.on || F.owner != from) r = fail("这个工位没有被这台电脑上的 Helm 接管（先 flow.begin）");
+                else if (F.link == Chan::Flow::Link::SelfEnded) r = fail("电脑断开太久，设备已经自己收尾了；先 flow.ack 再重新开始");
+                else if (!F.local_action.empty()) r = fail("触摸屏上有人停过或接过手；先 flow.ack 再重新开始");
+                else if (seq_busy) r = fail("上一步还没做完（要提前结束用 seq.finish_step）");
+                else if (!q.contains("step") || !q["step"].is_object() || !steps_from_json(json::array({q["step"]}).dump(), one) || one.size() != 1) r = fail("步骤不对");
+                else if (const Text bad = step_out_of_range(one[0], 1, station_->limits(c)); !bad.t.empty()) r = fail(bad);
+                else if (!ch_[c].seq->load(one)) r = fail("序列改不了");
+                else {
+                    // 上一步做完以后控温是保持着的：这一步要是等待 / 加料，靠的就是它，要从第一拍起就盯着它别被停了
+                    const bool hold = station_->snapshot().ch[c].running;
+                    begin_run(c, F.name, t);           // 平时这一炉一直开着，这句什么都不做；中间控温停过、收了尾的话接着开一炉
+                    if (!ch_[c].seq->start(t, hold)) r = fail("这一步开始不了");
+                    else {
+                        F.label = q.contains("label") && q["label"].is_string() ? q["label"].get<std::string>() : step_line(one[0]);
+                        note_event(c, ev_src, ev_who, "flow.step", {F.label, step_line(one[0])});
+                    }
+                }
+            }
+            else if (cmd == "flow.end") {
+                Chan::Flow& F = ch_[c].flow;
+                const std::string outcome = q.value("outcome", std::string("done"));
+                if (!F.on) r = fail("这个工位没有被 Helm 接管");
+                else if (F.owner != from) r = fail("这个工位是另一台电脑上的 Helm 接管的");
+                else if (outcome != "done" && outcome != "stopped") r = fail("outcome 只能是 done 或 stopped");
+                else if (outcome == "done" && seq_busy) r = fail("还有一步在跑：等它做完，或者先 seq.finish_step");
+                else {
+                    if (outcome == "stopped") flow_safe_stop(c, t, q.contains("why") && q["why"].is_string() ? q["why"].get<std::string>() : std::string());
+                    note_event(c, ev_src, ev_who, "flow.end", {F.name, outcome, num_text(F.safe_temp)});
+                    station_->clear_alarm("pc:" + std::to_string(c + 1));
+                    F = Chan::Flow();
+                }
+            }
+            // Helm 连回来以后看到设备自己收过尾、或者触摸屏上有人停过 / 接过手：确认一下，交还工位（任何一台电脑都可以确认）
+            else if (cmd == "flow.ack") {
+                Chan::Flow& F = ch_[c].flow;
+                if (!F.on) r = fail("这个工位没有被 Helm 接管");
+                else if (!remote) r = fail("在 Helm 里确认");
+                else {
+                    note_event(c, ev_src, ev_who, "flow.ack", {F.name});
+                    station_->clear_alarm("pc:" + std::to_string(c + 1));
+                    F = Chan::Flow();
+                }
+            }
             else if (cmd == "recipe.list") {
                 r["recipes"] = json::array();
                 for (auto& x : recipes_.list()) r["recipes"].push_back({{"name", x.name}, {"steps", x.steps}, {"est_minutes", x.est_minutes}, {"saved", x.saved}});
@@ -727,7 +876,8 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 }
             }
             else if (cmd == "settings.get") {
-                r["tcp"] = {{"enabled", settings_.tcp.enabled}, {"port", settings_.tcp.port}, {"timeout_s", settings_.tcp.timeout_s}, {"allow_remote_control", settings_.tcp.allow_remote_control}};
+                r["tcp"] = {{"enabled", settings_.tcp.enabled}, {"port", settings_.tcp.port}, {"timeout_s", settings_.tcp.timeout_s}, {"allow_remote_control", settings_.tcp.allow_remote_control}, {"reconnect_wait_s", settings_.tcp.reconnect_wait_s}};
+                r["safe_temp"] = {settings_.safe_temp[0], settings_.safe_temp[1]};
                 r["fast_boost_max"] = settings_.tune[0].fast_boost_max;
                 r["tune"] = json::array({tune_params_json(settings_.tune[0]), tune_params_json(settings_.tune[1])});
                 r["ui_lang"] = settings_.ui_lang;
@@ -738,13 +888,21 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 if (remote) r = fail("通信和系统设置只能在触摸屏上改");     // PC 把触摸屏的端口改掉，自己就再也连不上了
                 else if (q.contains("device_name")) r = fail("设备名称用 sys.set_name 改");
                 else {
-                    if (q.contains("tcp")) { const json& tj = q["tcp"]; TcpSettings& T = settings_.tcp; T.enabled = tj.value("enabled", T.enabled); T.port = tj.value("port", T.port); T.timeout_s = tj.value("timeout_s", T.timeout_s); T.allow_remote_control = tj.value("allow_remote_control", T.allow_remote_control); }
+                    if (q.contains("tcp")) { const json& tj = q["tcp"]; TcpSettings& T = settings_.tcp; T.enabled = tj.value("enabled", T.enabled); T.port = tj.value("port", T.port); T.timeout_s = tj.value("timeout_s", T.timeout_s); T.allow_remote_control = tj.value("allow_remote_control", T.allow_remote_control);
+                        T.reconnect_wait_s = std::max(10, std::min(3600, tj.value("reconnect_wait_s", T.reconnect_wait_s))); }
                     if (q.contains("ui_lang")) settings_.ui_lang = q.value("ui_lang", settings_.ui_lang);
                     const bool has_ch = q.contains("ch") && q["ch"].is_number_integer();
                     const int k_ch = has_ch ? (std::max(1, std::min(2, q.value("ch", 1))) - 1) : -1;
                     if (has_ch) {
                         if (q.contains("show_tr")) settings_.show_tr[k_ch] = q.value("show_tr", settings_.show_tr[k_ch]);
                         if (q.contains("show_ph")) settings_.show_ph[k_ch] = q.value("show_ph", settings_.show_ph[k_ch]);
+                        // 默认安全温度：要在这个工位的 Tr 限值之内，不然收尾的时候转过去就是一次联锁
+                        if (q.contains("safe_temp") && q["safe_temp"].is_number()) {
+                            const double v = q["safe_temp"].get<double>();
+                            const SafetyLimits L = station_->limits(k_ch);
+                            if (v < L.tr_min || v > L.tr_max) r = fail(compose("安全温度 {0} ℃ 不在这个工位的限值 {1} … {2} ℃ 之内", {val(num_text(v)), val(num_text(L.tr_min)), val(num_text(L.tr_max))}));
+                            else settings_.safe_temp[k_ch] = v;
+                        }
                     }
                     auto apply_tune_json = [&](int idx, const json& src) {
                         ChannelTuneParams& T = settings_.tune[idx];
@@ -1153,6 +1311,16 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             }
             else r = fail(compose("不认识的命令：{0}", {val(cmd)}));
             // ── 记事件日志：做成了的、会改东西的命令，记一笔「谁、什么时候、做了什么」（话怎么写见 core_events.cpp）──
+            if (r.value("ok", false) && !remote && from != "core" && c >= 0 && c < 2 && ch_[c].flow.on) {
+                Chan::Flow& F = ch_[c].flow;
+                const bool stop = cmd == "seq.end" || cmd == "seq.pause" || cmd == "temp.stop" || cmd == "dose.stop";
+                const bool take = cmd == "seq.load" || cmd == "seq.start" || cmd == "seq.resume" || cmd == "temp.start" || cmd == "temp.reflux" ||
+                                  cmd == "temp.profile" || cmd == "temp.setpoint" || cmd == "dose.start" || cmd == "tune.start";
+                if ((stop || take) && F.local_action.empty()) {
+                    F.local_action = stop ? cmd : "takeover"; F.local_who = who;
+                    note_event(c, ev_src, ev_who, "flow.local", {F.local_action, F.name});
+                }
+            }
             if (r.value("ok", false)) {
                 CmdCtx x;
                 x.was_running = was_running; x.was_dosing = was_dosing; x.seq_busy = seq_busy; x.needs_ch = needs_ch;

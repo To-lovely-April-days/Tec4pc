@@ -88,8 +88,17 @@ public:
     bool load(const std::vector<Step>& steps);
     const char* load_refusal(const std::vector<Step>& steps) const;   // nullptr = 换得上；否则是一句给人看的整话
     const std::vector<Step>& steps() const { return steps_; }
-    bool start(double t);
+    // temp_on：开始时这个通道的控温已经在跑着（上一段留下的「保持」）。Helm 一步一步下发流程时用：
+    // 第二步往后一开始，釜就该在上一步的温度上控着——这一步是等待 / 加料的话，靠的就是它，
+    // 所以从第一拍起就要盯着「控温是不是被停了」（不带这个，等待步里控温被联锁停了序列也看不出来）
+    bool start(double t, bool temp_on = false);
     void end(double t);                            // 操作人点「结束序列」：停控温、停加料
+    // 「提前结束这一步」（Helm 的条件成立了，比如浊度到了）：这一步不再往下做，釜停在当时的温度上保持，
+    // 接着做下一步；已经是最后一步就算做完（温度保持中）。跑着、等确认时才收，别的状态返回 false
+    bool finish_step(double t);
+    // 收尾时用（电脑断开太久、Helm 走「中途停止」）：停加料、序列记成结束，但**不停控温**——
+    // 紧接着核心要把这个通道转去安全温度，中间停一下控温只会让釜白白漂一段
+    void abandon(double t, const std::string& why);
     // 「暂停」：停控温、停加料，时间冻住；「继续」：把这一步没做完的那部分接着做
     //（结晶接着走剩下的段，加料接着加没加完的量，恒温步原样再下一次目标）
     bool pause(double t);
@@ -103,6 +112,7 @@ public:
 
 private:
     void enter(double t);
+    void advance(double t);                        // 这一步做完了：下一步，或者整份做完
     void apply_step(double done_s);                // 把这一步要做的动作发出去；done_s = 这一步已经做掉了多少秒（继续时用）
     void hold_last_temp();                         // 把「上一个温度步」的目标再下一次，让釜保持住（继续等待 / 加料 / 搅拌步时用）
     ChannelOps& ops_;

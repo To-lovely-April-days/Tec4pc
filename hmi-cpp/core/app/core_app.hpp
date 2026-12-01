@@ -101,6 +101,20 @@ private:
         struct Mark { double t; long long wall; std::string text; };
         std::deque<Mark> marks;                         // 操作人在趋势图上打的时间标记（最近 200 个，只在内存；这一炉在跑时同时记进事件日志）
         bool lamp = false;                              // 照明的开关状态。现在只记状态，还没接到哪一路输出上（用户 2026-11-24：通信以后再接）
+        // Helm 接管着这个工位（flow.begin 到 flow.end / flow.ack，用户 2026-12-01 定的）：
+        // 带仪器、逻辑的流程只在 Helm 里跑，Helm 一次给这个工位下一步（flow.step），设备照常自己跑这一步，
+        // 做完就保持，等电脑下下一步。电脑断了：先报警、保持，等 wait_s 还连不上，设备自己回到这个流程的安全温度
+        struct Flow {
+            bool on = false;
+            std::string name, label, owner;             // 流程名、正在做的这一步（Helm 起的名）、哪台电脑（它的地址）
+            double safe_temp = 25.0, wait_s = 300.0;    // 这个流程的安全温度、电脑断开后等重连多久
+            double last_seen = 0;                       // 最近一次收到那台电脑的任何东西（读状态也算）
+            enum class Link { Ok, Lost, SelfEnded } link = Link::Ok;
+            double lost_since = 0;
+            std::string local_action, local_who;        // 触摸屏上有人按了停止 / 暂停 / 接手：Helm 连回来要看到，不能接着往下跑
+            std::string ended_why;                      // 设备自己收尾了：为什么
+        };
+        Flow flow;
     };
     // 自动检测在自己的线程上跑（一个口几百毫秒，八个口几秒，不能卡住 0.5 s 一拍的控制循环）。
     // 界面开扫以后每隔一会儿问一次 ports.scan.status 拿进度和结果。
@@ -133,6 +147,13 @@ private:
     void drain_alarms(const std::string& source = "core", const std::string& who = std::string());
     // 每一拍比一比序列和加料的状态，变了就记一条（换步、做完、出错、等人确认、加料开始 / 结束）
     void watch_changes();
+    // Helm 接管的那几个工位：电脑多久没说话了，该报警的报警、该自己收尾的收尾（每拍调，拿着 m_）
+    void flow_watch(double t);
+    // 收尾：序列记成结束、停加料、转到这个流程的安全温度（尽快），搅拌不动。电脑断开太久和 Helm 走「中途停止」都走这里
+    void flow_safe_stop(int c, double t, const std::string& why);
+    nlohmann::json flow_json(int c, double t) const;
+    static std::string step_line(const Step& s);       // 一步写成一句话（core_events.cpp 里那张表）
+    static std::string num_text(double v);             // 一位小数
     std::string who_of(bool remote, const std::string& from) const;     // 要拿着 m_ 调
     // ── 账号（auth.* 是触摸屏登录用的，user.* 是 PC 工作站管账号用的；都在 core_auth.cpp）──
     nlohmann::json handle_auth(const std::string& cmd, const nlohmann::json& q, bool remote, const std::string& from);

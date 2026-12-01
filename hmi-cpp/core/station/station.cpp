@@ -182,6 +182,19 @@ bool Station::cooling_now(int ch) const {
     return s.side == HeatSide::Tec && s.output_on && s.duty > 0;
 }
 
+void Station::raise_alarm(int ch, const std::string& key, const std::string& title_t, const std::vector<std::string>& args, const std::string& action, bool stopped) {
+    std::lock_guard<std::mutex> g(m_);
+    if (alarm_pending(key)) return;
+    raise_locked(ch, snap_.t, key, title_t, args, action, stopped);
+}
+
+void Station::clear_alarm(const std::string& key) {
+    std::lock_guard<std::mutex> g(m_);
+    const double w = wall();
+    for (auto& a : alarms_)
+        if (a.key == key && !a.cleared) { a.cleared = true; a.cleared_wall = w; alarm_changes_.push_back({AlarmOp::Clear, a}); }
+}
+
 bool Station::alarm_pending(const std::string& key) const {
     for (auto& a : alarms_) if (a.key == key && !a.cleared) return true;
     return false;

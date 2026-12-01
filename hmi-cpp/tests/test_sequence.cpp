@@ -247,6 +247,45 @@ int main() {
         CHECK(qb.status().state == SeqState::Done);                                          // 第 4 步删掉了，第 3 步就是最后一步
     }
 
+    // ── 提前结束这一步（Helm 的条件成立了，2026-12-01）──
+    {
+        FakeOps oc; SequenceRunner qc(oc);
+        std::vector<Step> s3(3);
+        s3[0].kind = StepKind::Crystal; s3[0].profile = {{20, 60}, {5, 60}};
+        s3[1].kind = StepKind::Dose; s3[1].dose.pump = 1; s3[1].dose.volume_ml = 20;
+        s3[2].kind = StepKind::Wait; s3[2].minutes = 10;
+        CHECK(qc.load(s3));
+        double tc = 0;
+        CHECK(!qc.finish_step(tc));                                                          // 没开始，没有可结束的
+        CHECK(qc.start(tc));
+        oc.pv = 37.4; tc += 30; qc.tick(tc);
+        oc.log.clear();
+        CHECK(qc.finish_step(tc));                                                           // 结晶走到一半：停在当时的釜温，进加料
+        CHECK(oc.log.rfind("Tr37;", 0) == 0 && oc.log.find("dose1;") != std::string::npos);
+        CHECK(qc.status().index == 1 && qc.status().state == SeqState::Running);
+        oc.dosed = 0.25; oc.log.clear();
+        CHECK(qc.finish_step(tc));                                                           // 加料提前结束：泵停，进等待
+        CHECK(oc.log == "dosestop;" && qc.status().index == 2);
+        CHECK(qc.finish_step(tc));                                                           // 最后一步：做完，温度保持
+        CHECK(qc.status().state == SeqState::Done && oc.running && qc.status().note == "这一步提前结束了，温度保持中");
+        CHECK(!qc.finish_step(tc));
+        // 暂停着不收：要先继续
+        CHECK(qc.load(s3) && qc.start(tc)); CHECK(qc.pause(tc + 1)); CHECK(!qc.finish_step(tc + 2));
+        // 收尾：停加料、序列结束，但不停控温
+        oc.running = true; oc.log.clear();
+        qc.abandon(tc + 3, "电脑断开");
+        CHECK(qc.status().state == SeqState::Aborted && qc.status().note == "电脑断开" && oc.log == "dosestop;" && oc.running);
+        // start(t, true)：开始时控温本来就在跑，等待步一开始就盯着它
+        std::vector<Step> w(1); w[0].kind = StepKind::Wait; w[0].minutes = 5;
+        CHECK(qc.load(w) && qc.start(tc + 4, true));
+        oc.running = false;                                                                  // 控温被联锁停了
+        qc.tick(tc + 4 + 3);
+        CHECK(qc.status().state == SeqState::Faulted);
+        CHECK(qc.load(w) && qc.start(tc + 10));                                              // 不带：等待步不管控温（和原来一样）
+        qc.tick(tc + 13);
+        CHECK(qc.status().state == SeqState::Running);
+    }
+
     std::printf(fails ? "\n%d 项失败\n" : "任务序列：全部通过\n", fails);
     return fails ? 1 : 0;
 }

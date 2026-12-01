@@ -70,13 +70,13 @@ bool SequenceRunner::load(const std::vector<Step>& steps) {
     return true;
 }
 
-bool SequenceRunner::start(double t) {
+bool SequenceRunner::start(double t, bool temp_on) {
     // 暂停着也不许「从头再来」：那会把前面几步重做一遍——加料步就是再加一遍料
     if (steps_.empty() || seq_holds_channel(st_.state)) return false;
     st_ = SeqStatus();
     st_.count = static_cast<int>(steps_.size());
     st_.state = SeqState::Running;
-    temp_expected_ = false;          // 新的一炉，前面那些账一概不带过来
+    temp_expected_ = temp_on;        // 新的一炉，前面那些账一概不带过来；只有「控温本来就在跑」这一件要接着认
     t_start_ = t;
     enter(t);
     return true;
@@ -88,6 +88,39 @@ void SequenceRunner::end(double) {
     ops_.stop_temp();
     st_.state = SeqState::Aborted;
     st_.note = "操作人结束了序列";
+}
+
+void SequenceRunner::abandon(double, const std::string& why) {
+    if (st_.state == SeqState::Idle) return;
+    ops_.stop_dose();
+    st_.state = SeqState::Aborted;
+    st_.note = why;
+}
+
+// 提前结束这一步。温度步（升降温、结晶曲线、蒸回流）停在「当时的釜温」上保持：
+// 条件成立的那一刻就是要的那个点（比如浊度刚到、刚析出），再往下走就过头了。
+// 读不到釜温的话不动控温——宁可让原来的目标接着控，也不能把控温停掉
+bool SequenceRunner::finish_step(double t) {
+    if (st_.state != SeqState::Running && st_.state != SeqState::WaitingConfirm) return false;
+    const Step& s = steps_[st_.index];
+    switch (s.kind) {
+        case StepKind::Reactor: case StepKind::Jacket: case StepKind::Crystal: case StepKind::Reflux: {
+            const ControlMode m = s.kind == StepKind::Jacket ? ControlMode::Jacket : ControlMode::Reactor;
+            const double pv = ops_.temp_pv(m);
+            if (!std::isnan(pv)) { ops_.start_temp(m, Target{pv}); temp_expected_ = true; grace_until_ = t + 2.0; }
+            break;
+        }
+        case StepKind::Dose:
+            if (s.dose.mode != DoseMode::PhHold) dosed_ml_ += std::min(1.0, std::max(0.0, ops_.dose_progress())) * dose_asked_ml_;
+            ops_.stop_dose();
+            break;
+        case StepKind::Pause: confirmed_ = true; break;
+        case StepKind::Stir: case StepKind::Wait: break;
+    }
+    st_.state = SeqState::Running;
+    advance(t);
+    if (st_.state == SeqState::Done) st_.note = "这一步提前结束了，温度保持中";
+    return true;
 }
 
 void SequenceRunner::confirm() { confirmed_ = true; }
@@ -272,6 +305,10 @@ void SequenceRunner::tick(double t) {
     }
     if (!done) return;
     st_.state = SeqState::Running;
+    advance(t);
+}
+
+void SequenceRunner::advance(double t) {
     if (st_.index + 1 >= static_cast<int>(steps_.size())) {
         st_.step_progress = 1.0;
         st_.state = SeqState::Done;          // 温度和搅拌保持着，见文件头

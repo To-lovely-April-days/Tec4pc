@@ -231,6 +231,10 @@ add_executable(test_auth tests/test_auth.cpp)
 target_link_libraries(test_auth PRIVATE tec_core_lib)
 add_test(NAME test_auth COMMAND test_auth ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
 
+add_executable(test_flow tests/test_flow.cpp)
+target_link_libraries(test_flow PRIVATE tec_core_lib)
+add_test(NAME test_flow COMMAND test_flow ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
+
 add_executable(test_device_gaps tests/test_device_gaps.cpp)
 target_link_libraries(test_device_gaps PRIVATE tec_core_lib mbedtls)
 add_test(NAME test_device_gaps COMMAND test_device_gaps ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)

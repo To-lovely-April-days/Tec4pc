@@ -131,6 +131,8 @@ static void flush(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
     lv_display_flush_ready(d);
 }
 
+// 倒计时写成「4:05」（电脑断开后还剩多久回安全温度）
+static std::string mmss(double sec) { const int t = std::max(0, static_cast<int>(sec + 0.5)); char b[16]; std::snprintf(b, sizeof b, "%d:%02d", t / 60, t % 60); return b; }
 static std::string f1(double v) { char b[32]; std::snprintf(b, sizeof b, "%.1f", v); std::string s = b; if (s == "-0.0") s = "0.0";      /* 四舍五入到 0 的小负数不带负号 */ if (s[0] == '-') s.replace(0, 1, "−"); return s; }
 static std::string f2(double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return b; }
 static std::string f0(double v) { char b[32]; std::snprintf(b, sizeof b, "%.0f", v); std::string s = b; if (s == "-0") s = "0"; if (s[0] == '-') s.replace(0, 1, "−"); return s; }      // 负号用正经的减号，和一位小数的那个一致
@@ -766,6 +768,13 @@ struct App {
             // 顶上通道键显示釜内温度；釜内读不到就显示夹套的
             const json& t = c["tr"].is_number() ? c["tr"] : c["tj"];
             u.set_text(k + ".temp", t.is_number() && !offline ? f1(t.get<double>()) : "—");       // 设备没连上时核心里的温度是没读过的 0，不能当读数显示
+            // Helm 接管着这个工位：步数没有意义（Helm 一次只下一步），写「Helm 控制中」；电脑断了写倒计时，收过尾写出来
+            const json& fl = c["flow"];
+            const std::string link = fl.is_object() ? fl.value("link", std::string("ok")) : std::string();
+            if (fl.is_object())
+                u.set_text_raw(k + ".state", link == "lost" ? ui::fmt("电脑断开 · {0}", {mmss(fl.value("wait_left_s", 0.0))})
+                                             : ui::tr(link == "self_ended" ? "已回安全温度" : qs == "paused" ? "已暂停" : "Helm 控制中"));
+            else
             u.set_text_raw(k + ".state", qs == "running" ? ui::fmt("运行中 · {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))})
                                           : ui::tr(qs == "paused" ? "已暂停" : qs == "waiting_confirm" ? "等待确认" : tuning ? "自整定中" : run ? "控温中" : "待机"));
             if (lv_obj_t* d = u.box(k + ".dot")) if (u.changed(k + ".dot", run || tuning)) bg(d, (run || tuning) ? 0x00B368 : 0xB8C4D0, 255);
@@ -790,8 +799,17 @@ struct App {
         const double duty = c.value("duty", 0.0);
         const char* mname = cmode == "tuning" ? "PID 自整定" : cmode == "reactor" ? "釜内控温 Tr" : cmode == "jacket" ? "夹套控温 Tj" : cmode == "reflux" ? "蒸回流" : cmode == "crystal" ? "结晶" : "未控温";
         // 暂停中控温是停着的，这儿不能写「待机」——那看着像没人管了；要说清是序列被按了暂停
-        u.set_text_raw("head.mode", ui::fmt("{0} · {1} · {2}", {ui::tr(seq_on ? "程序控制" : "手动控制"),
+        const json& flw = c["flow"];
+        u.set_text_raw("head.mode", ui::fmt("{0} · {1} · {2}", {ui::tr(flw.is_object() ? "Helm 控制" : seq_on ? "程序控制" : "手动控制"),
                                                ui::tr(qs == "paused" ? "已暂停" : (!run && !tuning) ? "待机" : duty < -1 ? "加热中" : duty > 1 ? "制冷中" : "保温中"), ui::tr(mname)}));
+        // Helm 接管时这一格写 Helm 起的步骤名；电脑断了写「几分几秒后回到安全温度」，让站在跟前的人知道接下来会发生什么
+        if (flw.is_object()) {
+            const std::string lk = flw.value("link", std::string("ok"));
+            const std::string safe = f1(flw.value("safe_temp", 25.0));
+            u.set_text_raw("head.step", lk == "lost" ? ui::fmt("电脑断开：{0} 后回到安全温度 {1} ℃", {mmss(flw.value("wait_left_s", 0.0)), safe})
+                                        : lk == "self_ended" ? ui::fmt("电脑没连上，已回到安全温度 {0} ℃", {safe})
+                                        : flw.value("label", std::string()).empty() ? ui::tr("等电脑下一步") : flw.value("label", std::string()));
+        } else
         u.set_text_raw("head.step", seq_on ? ui::fmt("步骤 {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))}) : ui::tr("无序列"));
         // 「本步剩余」：这一步有确定时长的（等待、蒸回流、结晶曲线、按时长到达）才算得出剩多少；
         // 「到温度为止」「到 pH 为止」这类谁也说不准要多久，就老老实实写已经走了多久

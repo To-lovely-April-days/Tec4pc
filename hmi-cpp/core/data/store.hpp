@@ -57,6 +57,9 @@ struct TcpSettings {
     int port = 5020;
     int timeout_s = 10;         // 超过这么久没收到 PC 的任何东西就算它掉线
     bool allow_remote_control = true;
+    // Helm 在控制一个工位（flow.begin）时电脑断了：先报警、保持，等这么久还连不上，设备自己回到那个流程的安全温度。
+    // 这是缺省值，每个流程下发时可以带自己的（用户 2026-12-01 定的）
+    int reconnect_wait_s = 300;
 };
 
 // 每个工位独立的一套控温与自整定硬件特征参数（两路夹套或反应釜规格可能不同，分开存盘）
@@ -85,6 +88,8 @@ struct AppSettings {
     // 真没插探头，温控器那边本来就读不到数。核心替触摸屏存着，重启以后还是上次那一套（和 vessel、ui_lang 一样）
     bool show_tr[2] = {true, true};
     bool show_ph[2] = {true, true};
+    // 默认安全温度：Helm 的流程没带自己的安全温度时用。流程中途停止、出错、电脑断开太久，就把这个工位转到这个温度（尽快）
+    double safe_temp[2] = {25.0, 25.0};
     // 触摸屏界面用哪种语言（zh / en / ja / ko / de / fr / es / ru）。核心自己不看它，只负责存着，
     // 好让界面重启、换人开机以后还是上次那一种。PC 工作站有自己的语言设置，不跟这个走
     std::string ui_lang = "zh";

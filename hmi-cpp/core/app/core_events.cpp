@@ -70,6 +70,9 @@ void CoreApp::log_event(int ch0, const std::string& source, const std::string& w
     events_->add(e);
 }
 
+std::string CoreApp::step_line(const Step& s) { return step_text(s); }
+std::string CoreApp::num_text(double v) { return f1s(v); }
+
 void CoreApp::note_event(int ch0, const std::string& source, const std::string& who, const std::string& kind, const std::vector<std::string>& a) {
     auto at = [&](size_t i) { return i < a.size() ? a[i] : std::string(); };
     std::string text;
@@ -85,6 +88,16 @@ void CoreApp::note_event(int ch0, const std::string& source, const std::string& 
     else if (kind == "net.lan") text = a.size() < 2 ? "有线网口改成自动获取地址"
                                                     : "有线网口地址改为 " + at(0) + " / " + at(1) +
                                                       (at(2).empty() ? std::string() : "，网关 " + at(2));
+    // Helm 接管工位（用户 2026-12-01 定的）
+    else if (kind == "flow.begin") text = "Helm 接管工位：「" + at(0) + "」，安全温度 " + at(1) + " ℃，电脑断开后等 " + at(2) + " min 重连";
+    else if (kind == "flow.step") text = "Helm 下发一步：" + at(0) + (at(1).empty() || at(1) == at(0) ? std::string() : "（" + at(1) + "）");
+    else if (kind == "flow.end") text = at(1) == "stopped" ? "Helm 交还工位：「" + at(0) + "」中途停止，已转到安全温度 " + at(2) + " ℃" : "Helm 交还工位：「" + at(0) + "」跑完了";
+    else if (kind == "flow.ack") text = "Helm 确认了「" + at(0) + "」的结果，交还工位";
+    else if (kind == "flow.local") text = at(0) == "takeover" ? "电脑断开时触摸屏接手了这个工位（原来 Helm 在跑「" + at(1) + "」）"
+                                                               : "Helm 在跑「" + at(1) + "」时触摸屏上按了停（" + at(0) + "）：Helm 连回来会看到，按「中途停止」处理";
+    else if (kind == "flow.link_lost") text = "电脑断开：Helm 的流程「" + at(0) + "」保持在当前状态，等 " + at(1) + " min 重连";
+    else if (kind == "flow.link_back") text = "电脑连回来了，Helm 接着控制「" + at(0) + "」";
+    else if (kind == "flow.safe_stop") text = "收尾：" + (at(0).empty() ? std::string("Helm 走了「中途停止」") : at(0)) + "；停加料，转到安全温度 " + at(1) + " ℃，搅拌保持";
     else text = at(0);
     log_event(ch0, source, who, kind, text);
 }
@@ -152,6 +165,7 @@ void CoreApp::log_command(const std::string& cmd, const json& q, const json& r, 
     else if (cmd == "seq.pause" && chan) text = "暂停序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
     else if (cmd == "seq.resume" && chan) text = "继续序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
     else if (cmd == "seq.end" && (x.seq_busy || x.ss == SeqState::Done)) text = "结束序列";
+    else if (cmd == "seq.finish_step" && chan) text = "提前结束这一步（第 " + std::to_string(ch_[c].seq->status().index + (ch_[c].seq->status().state == SeqState::Done ? 1 : 0)) + " 步结束）";
     else if (cmd == "seq.confirm" && x.ss == SeqState::WaitingConfirm && chan) text = "确认继续（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
     else if (cmd == "mark.add" && chan && !ch_[c].marks.empty()) text = "时间标记：" + ch_[c].marks.back().text;
     else if (cmd == "lamp.set" && chan) text = ch_[c].lamp ? "开照明" : "关照明";

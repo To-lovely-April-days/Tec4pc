@@ -235,12 +235,12 @@ bool AppSettings::save(const std::string& data_dir) const {
     for (auto& d : devices)
         j["devices"].push_back({{"key", d.key}, {"label", d.label}, {"enabled", d.enabled}, {"port", d.port}, {"usb_id", d.usb_id}, {"usb_name", d.usb_name}, {"baud", d.baud}, {"parity", std::string(1, d.parity)},
                                 {"stop_bits", d.stop_bits}, {"station", d.station}, {"poll_ms", d.poll_ms}});
-    j["tcp"] = {{"enabled", tcp.enabled}, {"port", tcp.port}, {"timeout_s", tcp.timeout_s}, {"allow_remote_control", tcp.allow_remote_control}};
+    j["tcp"] = {{"enabled", tcp.enabled}, {"port", tcp.port}, {"timeout_s", tcp.timeout_s}, {"allow_remote_control", tcp.allow_remote_control}, {"reconnect_wait_s", tcp.reconnect_wait_s}};
     for (int c = 0; c < 2; c++) {
         const double b_ch = (c == 0 && std::fabs(fast_boost_max - 60.0) > 1e-9 && std::fabs(tune[0].fast_boost_max - 60.0) < 1e-9)
                                 ? fast_boost_max
                                 : tune[c].fast_boost_max;
-        j["channels"].push_back({{"vessel", vessel[c]}, {"show_tr", show_tr[c]}, {"show_ph", show_ph[c]},
+        j["channels"].push_back({{"vessel", vessel[c]}, {"show_tr", show_tr[c]}, {"show_ph", show_ph[c]}, {"safe_temp", safe_temp[c]},
                                  {"limits", {{"tr_min", limits[c].tr_min}, {"tr_max", limits[c].tr_max}, {"tj_min", limits[c].tj_min}, {"tj_max", limits[c].tj_max},
                                              {"rate_max_k_per_min", limits[c].rate_max_k_per_min}, {"tr_lost_grace_s", limits[c].tr_lost_grace_s}}},
                                  {"stir", {{"poles", stir[c].poles}, {"gear_ratio", stir[c].gear_ratio}, {"direction", stir[c].direction}, {"ramp_s", stir[c].ramp_s}}},
@@ -274,13 +274,14 @@ AppSettings AppSettings::load(const std::string& data_dir) {
                     const std::string par = jd.value("parity", std::string(1, d.parity)); if (!par.empty()) d.parity = par[0];
                     d.stop_bits = jd.value("stop_bits", d.stop_bits); d.station = jd.value("station", d.station); d.poll_ms = jd.value("poll_ms", d.poll_ms);
                 }
-    if (j.contains("tcp")) { const json& t = j["tcp"]; s.tcp.enabled = t.value("enabled", s.tcp.enabled); s.tcp.port = t.value("port", s.tcp.port); s.tcp.timeout_s = t.value("timeout_s", s.tcp.timeout_s); s.tcp.allow_remote_control = t.value("allow_remote_control", s.tcp.allow_remote_control); }
+    if (j.contains("tcp")) { const json& t = j["tcp"]; s.tcp.enabled = t.value("enabled", s.tcp.enabled); s.tcp.port = t.value("port", s.tcp.port); s.tcp.timeout_s = t.value("timeout_s", s.tcp.timeout_s); s.tcp.allow_remote_control = t.value("allow_remote_control", s.tcp.allow_remote_control); s.tcp.reconnect_wait_s = t.value("reconnect_wait_s", s.tcp.reconnect_wait_s); }
     if (j.contains("channels") && j["channels"].is_array())
         for (size_t c = 0; c < 2 && c < j["channels"].size(); c++) {
             const json& jc = j["channels"][c];
             s.vessel[c] = jc.value("vessel", s.vessel[c]);
             s.show_tr[c] = jc.value("show_tr", s.show_tr[c]);
             s.show_ph[c] = jc.value("show_ph", s.show_ph[c]);
+            s.safe_temp[c] = jc.value("safe_temp", s.safe_temp[c]);
             if (jc.contains("limits")) { const json& l = jc["limits"]; SafetyLimits& L = s.limits[c];
                 L.tr_min = l.value("tr_min", L.tr_min); L.tr_max = l.value("tr_max", L.tr_max); L.rate_max_k_per_min = l.value("rate_max_k_per_min", L.rate_max_k_per_min); L.tr_lost_grace_s = l.value("tr_lost_grace_s", L.tr_lost_grace_s);
                 // 夹套的两条是设备底线：文件里写得再宽也不许超过出厂的范围
