@@ -314,11 +314,12 @@ struct App {
 #include "net_page.inc"
 #include "overview_page.inc"
 #include "sys_page.inc"
+#include "login_page.inc"
 #include "lang_page.inc"
 #include "vessel_fx.inc"
 
     // 弹窗和满屏那几页不在 pages 那张表里，各自是一个 Page。换语言时要连它们一起拆掉重搭
-    std::vector<Page*> aux_pages() { return {&kp, &tkb, &nolink, &commdlg, &exitdlg, &stepdlg, &aldlg, &allist, &langdlg, &tunedlg}; }
+    std::vector<Page*> aux_pages() { return {&kp, &tkb, &nolink, &commdlg, &exitdlg, &stepdlg, &sedlg, &umenu, &aldlg, &allist, &langdlg, &tunedlg}; }
 
     json ask(const json& q) {
         // 不等的连接：机器关着 / 地址填错时，这里立刻回来，界面照常刷新——
@@ -479,6 +480,7 @@ struct App {
         const int ci = channel - 1;
         if (keypad_action(a)) return;
         if (text_kb_action(a)) return;
+        if (login_action(a)) return;        // 登录页、右上角的用户菜单
         if (lib_action(a)) return;          // 排在任务序列前面：「从配方库」这个键归它管
         if (seq_action(a)) return;
         if (cry_action(a)) return;
@@ -596,6 +598,7 @@ struct App {
         // 控制核心掉了（程序退了、网线拔了）：屏上不能一直挂着最后那组读数装作还在跑。
         // 连丢三次（一秒半）就把状态清掉，自动切到「未连上控制核心」那一屏（用户 2026-11-25：核心掉了不会提醒）
         else if (++poll_fail >= 3) st = json();
+        login_idle_check();
         // 连上以后问一次：上次用的是哪种语言。只问一次，换语言时自己会存
         if (!lang_loaded && connected) {
             const json cfg = ask({{"cmd", "settings.get"}});
@@ -724,6 +727,17 @@ struct App {
         // 把样例值当读数会出事
         if (!st.is_object() || !st.contains("ch")) { nolink_show(); return; }
         nolink_hide();
+        // 要登录而没人登录（或者正在换人、正在改初始密码）：整屏换成登录页。报警弹窗照样要弹，所以先把它那一下做了
+        if (login_needed()) { alarm_refresh(); login_show(); return; }
+        login_hide();
+        // 右上角：登录着谁；选了「只查看」写「未登录」（点它回登录页）；这台设备不用登录就空着
+        {
+            const json usr = login_user();
+            // 姓名最长能起到 16 个字，顶栏这一格只放得下五六个：长了截掉，全名在点开的菜单里
+            std::string nm = usr.is_object() ? usr.value("name", std::string()) : std::string();
+            if (utf8_count(nm) > 6) { size_t n = 0, i = 0; for (; i < nm.size(); i++) if ((static_cast<unsigned char>(nm[i]) & 0xC0) != 0x80 && n++ == 5) break; nm = nm.substr(0, i) + "…"; }
+            u.set_text_raw("top.user", !login_applies() ? std::string() : usr.is_object() ? nm : ui::tr("未登录"));
+        }
         // 控温设备没连上（串口配错之类）：核心还活着但不能控温。顶栏这个位置平时写冷却水，这时换成红点和这句话，哪一页都看得见
         const bool offline = !st.value("offline", std::string()).empty();
         u.set_text("top.water", offline ? "设备未连接" : st.value("valve_open", false) ? "冷却水已开" : "冷却水已关");

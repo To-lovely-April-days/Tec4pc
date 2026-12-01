@@ -44,6 +44,8 @@ struct Step {
     std::string message;                   // 暂停确认：给操作人看的提示
 };
 
+bool same_step(const Step& a, const Step& b);     // 两步是不是一回事（只比这种步骤用得着的那几项）
+
 class ChannelOps {
 public:
     virtual ~ChannelOps() = default;
@@ -81,7 +83,10 @@ class SequenceRunner {
 public:
     static constexpr int kMaxSteps = 6;
     explicit SequenceRunner(ChannelOps& ops) : ops_(ops) {}
-    bool load(const std::vector<Step>& steps);     // 序列在跑的时候不许换，返回 false；超过 6 步也返回 false
+    // 换步骤。没开始 / 做完了 / 结束了：整份换，从头算。暂停着：只许动还没开始的步（改、增、删），进度的账留着。
+    // 跑着、等确认时不许；超过 6 步不许。不许就返回 false，为什么不许问 load_refusal
+    bool load(const std::vector<Step>& steps);
+    const char* load_refusal(const std::vector<Step>& steps) const;   // nullptr = 换得上；否则是一句给人看的整话
     const std::vector<Step>& steps() const { return steps_; }
     bool start(double t);
     void end(double t);                            // 操作人点「结束序列」：停控温、停加料

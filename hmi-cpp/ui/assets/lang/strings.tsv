@@ -336,6 +336,29 @@ Tr 超过上限 180.0 ℃（实测 180.6 ℃）	Tr above the 180.0 ℃ limit (me
 机器上的控制核心（tec_core）是不是在运行	Check whether the control core (tec_core) is running on this machine						
 地址和端口对不对，网络通不通	Check the address and port, and that the network is up						
 正在自动重试 · · ·	Retrying · · ·						
+上海霍桐实验仪器	上海霍桐实验仪器						
+结晶工作站	Crystallization station						
+有 1 条报警还没确认	1 unacknowledged alarm						
+登录	Sign in						
+登录之后的每一步操作都记在这个账号名下	Everything you do after signing in is logged under this account						
+账号	Account						
+点这里输入账号	Tap to enter account						
+密码	Password						
+点这里输入密码	Tap to enter password						
+账号或密码不对，还能试 3 次	Wrong account or password, 3 tries left						
+不登录，只查看	View only						
+能看，不能操作	Read-only						
+张伟	张伟						
+操作员 · 13:12 登录	Operator · since 13:12						
+锁屏	Lock						
+离开一会儿；回来输密码接着用	Step away; sign in again to continue						
+换人	Switch user						
+交班：下一个人登录，之后记他的名字	Hand over: the next person signs in						
+改密码	Change password						
+先输原来的密码，再输两遍新的	Current password, then the new one twice						
+注销	Sign out						
+回到登录页；设备照常运行	Back to sign-in; the device keeps running						
+10 分钟没人碰屏幕会自动锁屏	Locks after 10 minutes without touch						
 配方库	Recipes						
 配方库 · 6 个	Recipes · 6						
 5 步 · 3 h 30 min	5 steps · 3 h 30 min						
@@ -393,8 +416,10 @@ Tj 通道 2	Tj channel 2
 5 / 6 步　·　预计 3 h 30 min　·　已走 1 h 37 min	5 / 6 steps　·　about 3 h 30 min　·　1 h 37 min done						
 新建序列…	New…						
 从配方库	Recipes						
+暂停中 · 第 4 步以后的可以改、加、删	Paused · steps after 4 can be edited						
 升到 65.0 ℃	Heat to 65.0 ℃						
 按时长 12 min	By duration 12 min						
+已改	Edited						
 保持 65.0 ℃	Hold 65.0 ℃						
 降到 20.0 ℃	Cool to 20.0 ℃						
 保持 20.0 ℃	Hold 20.0 ℃						
@@ -402,6 +427,7 @@ Tj 通道 2	Tj channel 2
 已开始的序列不可增改	No changes once started						
 序列存在设备本机 · 最多 6 步	On this machine · 6 steps max						
 清除步骤	Clear steps						
+应用修改	Apply changes						
 暂停	Pause						
 确认继续	Confirm and continue						
 开始序列	Start sequence						
@@ -446,6 +472,20 @@ pH 反馈	pH hold
 编辑曲线	Edit profile						
 给操作人看的提示（点一下改）	Note for the operator (tap to edit)						
 请确认后继续	Confirm						
+应用对序列的修改	Apply sequence changes						
+通道 1 · 暂停在第 3 步	Channel 1 · paused at step 3						
+改	Edit						
+第 2 步	Step 2						
+加料 5.0 mL，1.20 mL/min	Dose 5.0 mL, 1.20 mL/min						
+原来：加料 3.6 mL，1.20 mL/min	Was: Dose 3.6 mL, 1.20 mL/min						
+第 3 步	Step 3						
+第 4 步	Step 4						
+第 5 步	Step 5						
+第 6 步	Step 6						
+修改原因（选填）	Reason (optional)						
+晶体析出偏慢，多补一点反溶剂	Slow nucleation, add more antisolvent						
+确认以后马上生效，并记进这一炉的记录	Takes effect on confirm and is logged with this run						
+确认修改	Confirm						
 结晶曲线	Crystallization profile						
 釜内 Tr · 共 12 段 · 3 h 10 min · 60 → 5 ℃	Reactor Tr · 12 segments · 3 h 10 min · 60 → 5 ℃						
 第 7 / 12 段	Segment 7 / 12						
@@ -519,7 +559,8 @@ IP 地址填得不对	That IP address is not valid
 开始加料	Dosing started						
 停止加料	Dosing stopped						
 步骤不对，或者超过了 6 步	A step is wrong, or there are more than 6						
-序列已经开始，不能增改	The sequence has started and cannot be edited						
+。原因：	. Reason: 						
+序列改不了	Cannot change the sequence						
 序列正暂停着：点「继续」接着做，或者先「结束序列」再重开	The sequence is paused: tap Resume, or end it first to start over						
 这个通道的序列已经在跑了	A sequence is already running on this channel						
 序列是空的	The sequence is empty						
@@ -582,6 +623,23 @@ PID自整定	PID auto-tune
 中止自整定	Stop Auto-tune						
 不认识的命令：{0}	Unknown command: {0}						
 处理命令时出错：{0}	Command failed: {0}						
+先登录才能操作	Sign in to operate						
+先把初始密码改掉才能操作	Change the initial password first						
+这个账号只能查看，不能操作	This account is read-only						
+这一项要管理员账号才能改	Administrator account required						
+第 {0} 步的目标温度超出了安全限值（{1} … {2} ℃）	Step {0}: target temperature is outside the safety limits ({1} … {2} ℃)						
+第 {0} 步的升降温速率要在 0.01 … 20 ℃/min 之间	Step {0}: ramp rate must be 0.01 … 20 ℃/min						
+第 {0} 步的到达用时要在 1 … 600 min 之间	Step {0}: time to reach must be 1 … 600 min						
+第 {0} 步的升降温速率超过了变温速率上限 {1} K/min	Step {0}: ramp rate exceeds the rate limit of {1} K/min						
+第 {0} 步的结晶曲线要 1 到 12 段	Step {0}: the crystallization profile needs 1 to 12 segments						
+第 {0} 步的结晶曲线里有一段的用时不对	Step {0}: a profile segment has an invalid duration						
+第 {0} 步的「夹套比釜内高」要在 1 … 30 K 之间	Step {0}: jacket offset must be 1 … 30 K						
+第 {0} 步的时长要在 1 … 600 min 之间	Step {0}: duration must be 1 … 600 min						
+第 {0} 步的搅拌转速要在 0 … 1000 rpm 之间	Step {0}: stirring speed must be 0 … 1000 rpm						
+第 {0} 步的加料泵只能是 1 或 2	Step {0}: the pump must be 1 or 2						
+第 {0} 步的 pH 反馈加料参数超出了范围	Step {0}: pH-feedback dosing parameters are out of range						
+第 {0} 步的加料体积要在 0.1 … 500 mL 之间	Step {0}: dosing volume must be 0.1 … 500 mL						
+第 {0} 步的加料流量要在 0.01 … 50 mL/min 之间	Step {0}: flow rate must be 0.01 … 50 mL/min						
 开始硬件自整定	Start hardware auto-tune						
 开始釜内控温	Reactor control started						
 开始夹套控温	Jacket control started						
@@ -620,6 +678,10 @@ Tr 低于下限 {0} ℃（实测 {1} ℃）	Tr below the {0} ℃ limit (measured
 读不到 pH，暂停加料	No pH reading; dosing paused						
 已加到最大总量，不再加	The maximum total has been dosed; no more will be added						
 写进料系统出错：	Error writing to the dosing system: 						
+序列最多 6 步	A sequence can have at most 6 steps						
+序列正在运行，先暂停再改	The sequence is running. Pause it before editing						
+已经做完的步骤和正在做的这一步不能删	Finished steps and the current step cannot be removed						
+已经做完的步骤和正在做的这一步不能改，只能改后面还没开始的	Finished steps and the current step cannot be changed. Only later steps can						
 操作人结束了序列	Ended by the operator						
 等待操作人确认	Waiting for the operator to acknowledge						
 已暂停，控温和加料都停了；点「继续」接着做这一步	Paused — control and dosing stopped; tap Resume to carry on with this step						
@@ -665,6 +727,33 @@ Tr 探头	Tr probe
 正在改成自动获取地址…	Switching to an automatic address…						
 正在设置网口地址…	Setting the port address…						
 上一件还没开始做完	The last one has not finished yet						
+登录、注销只在触摸屏上做	Sign-in is only done on the touch panel						
+登录没成功：输的账号是「	Sign-in failed: account entered was 「						
+连着输错太多次，{0} 分钟后再试	Too many wrong attempts. Try again in {0} min						
+这个账号已停用，找管理员	This account is disabled. Ask an administrator						
+账号或密码不对，还能试 {0} 次	Wrong account or password, {0} tries left						
+注销（换人）	Signed out (switch user)						
+没人操作，自动锁屏	Locked automatically (idle)						
+先登录才能改密码	Sign in to change the password						
+原来的密码不对，还能试 {0} 次	Current password is wrong, {0} tries left						
+新密码不能和原来的一样	The new password must differ from the current one						
+改了自己的密码	Changed own password						
+管理员的账号或密码不对	Wrong administrator account or password						
+新建账号「	New account 「						
+没有这个账号	No such account						
+重置了「	Reset password of 「						
+）的密码	)						
+姓名改为「	name changed to 「						
+重新启用	re-enabled						
+密码至少要 6 位	Password needs at least 6 characters						
+密码最多 32 位	Password can be at most 32 characters						
+账号名要 1 到 20 个字符	Account name must be 1 to 20 characters						
+账号名只能用字母、数字和 _ . -	Account name: letters, digits and _ . - only						
+这个账号名已经有了	This account name already exists						
+姓名要 1 到 16 个字	Name must be 1 to 16 characters						
+角色只能是管理员、操作员或只读	Role must be administrator, operator or read-only						
+账号没存进去	Could not save the account						
+这是最后一个管理员，不能停用也不能改成别的角色	This is the last administrator: it cannot be disabled or demoted						
 温控器或继电器没连上，不能控温。去「设置 → 通信设置」核对串口	No controller or relay — check Settings → Communication						
 打不开串口 {0}{1}	Cannot open {0}{1}						
 读不到串口 {0} 的参数{1}	Cannot read the {0} settings{1}						
@@ -793,6 +882,31 @@ Tr 探头	Tr probe
 装入通道 {0}	Load into channel {0}						
 再点一次确认	Tap again						
 删了找不回来。确定要删就再点一次「删除」	Deleting cannot be undone. Tap Delete again to confirm						
+管理员	Administrator						
+只读	Read-only						
+操作员	Operator						
+运行中 · {0} / {1}	Running · {0} / {1}						
+已暂停	Paused						
+等待确认	Waiting for confirmation						
+自整定中	Auto-tuning						
+有 {0} 条报警还没确认	{0} unacknowledged alarm(s)						
+先改掉初始密码	Change the initial password						
+新密码	New password						
+再输一遍	Repeat						
+改完才能操作。至少 6 位，字母数字都行	Required before operating. At least 6 characters						
+点这里输入新密码	Tap to enter new password						
+点这里再输一遍	Tap to repeat it						
+改密码并进入	Change and enter						
+不换了，回去	Cancel						
+{0} 登录	since {0}						
+原来的密码	Current password						
+新密码（至少 6 位）	New password (6+ characters)						
+新密码再输一遍	Repeat new password						
+两遍输的不一样，没改	The two entries differ; not changed						
+密码改好了	Password changed						
+没改成	Not changed						
+两遍输的不一样	The two entries differ						
+登录不了	Cannot sign in						
 没做成	Did not work						
 信号强	Strong signal						
 信号还行	Fair signal						
@@ -826,8 +940,6 @@ Tr 探头	Tr probe
  · 共约 {0}	 · ~{0}						
  · 已走 {0}	 · {0} elapsed						
 运行中 · 步骤 {0} / {1}	Running · step {0} / {1}						
-等待确认	Waiting for confirmation						
-已暂停	Paused						
 未启动	Not started						
 正在等数据…	Waiting for data…						
 Tj 通道2	Tj ch 2						
@@ -930,7 +1042,6 @@ TEC 制冷	TEC cooling
 变温速率上限（填 0 = 不检测）	Ramp limit (0 = not checked)						
 通道 {0} · {1}	Channel {0} · {1}						
 已保存	Saved						
-没改成	Not changed						
 还没拿到控制核心的安全限值	No safety limits from the control core yet						
 低于此值 → 停控并报警　·　设备底线 −40 ℃	Below → stop and alarm　·　hardware −40 ℃						
 高于此值 → 停控并报警　·　设备底线 180 ℃　·　已收紧	Above → stop and alarm　·　hardware 180 ℃　·　tightened						
@@ -971,10 +1082,20 @@ TEC 制冷	TEC cooling
 {0} 段	{0} seg						
 维持 {0}	Hold {0}						
 等人确认	Wait confirm						
+这一步已经做完或正在做，不能改；只能改后面还没开始的	This step is done or in progress. Only later steps can be edited						
+通道 {0} · 暂停在第 {1} 步	Channel {0} · paused at step {1}						
+新增	New						
+删	Del						
+第 {0} 步	Step {0}						
+原来：{0}	Was: {0}						
+原来没有这一步	New step						
+这一步不做了	Step removed						
+点这里写一句（可以不写）	Tap to add a note (optional)						
 目标 Tj	Target Tj						
 到达用时	Time to target						
 升降温速率	Ramp rate						
 第 {0} 步 · {1}	Step {0} · {1}						
+暂停着不能清空或新建；要重来先结束序列	Cannot clear or start new while paused. End the sequence first						
 第 {0} 步做什么？	Step {0}: choose action						
 第 {0} 步换成什么？	Step {0}: change action						
 第 {0} 步 · 加的是什么料液	Step {0} · Liquid name						
@@ -982,8 +1103,11 @@ TEC 制冷	TEC cooling
 给新序列起个名字	Name the new sequence						
 序列 %m-%d %H:%M	Sequence %m-%d %H:%M						
 开始不了	Could not start						
+有改动还没生效：先「应用修改」或「放弃修改」，再继续	Unapplied changes: apply or discard them before resuming						
 继续不了	Could not resume						
 暂停不了	Could not pause						
+已改 · 还没生效	Edited · not applied						
+新增 · 还没生效	New · not applied						
 这一步已走 {0}	{0} into this step						
 温度到了目标附近并且稳住，这一步才算完；搅拌写「不变」就是沿用上一步的转速	The step ends once the temperature is at target and steady; stirring Keep carries over the previous speed						
 夹套一直比釜内高这么多度，让它自己找到沸点；走满时长这一步结束	Holds the jacket this many K above the reactor so it finds the boiling point; the step ends when the time is up						
@@ -995,9 +1119,16 @@ pH 电极测、调节泵加，把 pH 维持在目标附近；走满维持时长�
 共 {0} 段 · {1} · 最后到 {2} ℃	{0} segments · {1} · ends at {2} ℃						
 结晶就是分段曲线控温：点「编辑曲线」改各段的目标温度和用时，第一段从当时的釜温走起	Segmented profile: tap Edit profile to set each segment's target and time; segment 1 starts from the current reactor temperature						
 走到这一步就停下来等人；在屏上点「确认继续」才往下走	Stops here and waits; it goes on only when someone taps Confirm and continue						
+这一步已经做完或正在做，暂停着也不能改；后面还没开始的可以改、加、删	Done or in progress: locked even when paused. Later steps can be edited, added or removed						
 {0} / 6 步	{0} / 6 steps						
 　·　预计约 {0}	 · ~{0}						
 　·　已走 {0}	 · {0} elapsed						
+暂停中 · 第 {0} 步以后的可以改、加、删	Paused · steps from {0} on can be edited						
+暂停中 · 可以在后面接着加步骤	Paused · you can add steps at the end						
+暂停中 · 后面没有步骤可改了	Paused · no later steps to edit						
+{0} 处改动还没生效	{0} unapplied change(s)						
+运行中不能改；先暂停，再改后面还没开始的步骤	Cannot edit while running. Pause, then edit later steps						
+先「应用修改」或「放弃修改」，才能「继续」	Apply or discard before resuming						
 继续	Resume						
 连不上控制核心：这块屏现在看到的不是实时的	Control core offline: readings shown are not live						
 两个通道都待机，没有在跑的炉子	Both channels idle; no active reaction						
@@ -1051,7 +1182,6 @@ pH 电极测、调节泵加，把 pH 维持在目标附近；走满维持时长�
 先点「编辑曲线」加几段	Tap Edit profile to add segments first						
 手动运行	Manual run						
 未在运行	Not running						
-自整定中	Auto-tuning						
 PID 自整定	PID Auto-tune						
 夹套控温 Tj	Jacket control Tj						
 程序模式	Program mode						
@@ -1067,9 +1197,9 @@ PID 自整定	PID Auto-tune
 搅拌没有连上：在设置 → 通信里配好搅拌电机的串口	Stirrer not connected — set its port under Settings → Communication						
 桨式 · 50–1000 rpm　·　实测 {0} rpm · 电流 {1} A	Paddle · 50–1000 rpm　·　measured {0} rpm · current {1} A						
 桨式 · 50–1000 rpm　·　搅拌没有连上	Paddle · 50–1000 rpm　·　stirrer not connected						
+未登录	Guest						
 设备未连接	No device						
 冷却水已关	Water off						
-运行中 · {0} / {1}	Running · {0} / {1}						
 程序控制	Program						
 手动控制	Manual						
 无序列	No sequence						
@@ -1089,6 +1219,7 @@ PID 自整定	PID Auto-tune
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 序列已经开始，不能增改	The sequence has started and cannot be edited						
 # 安全联锁：冷水机通讯中断，已停止制冷	Interlock: chiller comms lost, cooling stopped						
 # 搜索无线网络							
 # 连接无线网络「							
@@ -1099,7 +1230,6 @@ PID 自整定	PID Auto-tune
 # 有线网口改成自动获取地址							
 # 有线网口地址改为 							
 # ，网关 							
-# 只读	Read-only						
 # 这一页只看不改；能改的在「通信设置」和各通道页里	Read-only · editable settings are under Communication						
 # 设备名称：—	Device name: —						
 # 设备名称：{0}	Device name: {0}						

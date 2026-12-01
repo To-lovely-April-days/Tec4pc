@@ -201,8 +201,50 @@ int main() {
         qa.load(st7); qa.start(0);
         CHECK(qa.pause(1.0));
         CHECK(!qa.start(2.0));                                          // 改之前这里会从第 1 步重来
-        CHECK(!qa.load(st7));                                           // 暂停中也不许换步骤
         CHECK(qa.status().state == SeqState::Paused);
+    }
+    // 暂停着改序列（用户 2026-12-01）：只许动还没开始的步；做完的和正在做的这一步不许动；跑着的时候照旧不许
+    {
+        FakeOps ob; SequenceRunner qb(ob);
+        std::vector<Step> s4(4);
+        s4[0].kind = StepKind::Wait; s4[0].minutes = 1;
+        s4[1].kind = StepKind::Dose; s4[1].dose.pump = 1; s4[1].dose.volume_ml = 20;
+        s4[2].kind = StepKind::Wait; s4[2].minutes = 10;
+        s4[3].kind = StepKind::Stir; s4[3].stir_rpm = 200;
+        CHECK(qb.load(s4) && qb.start(0));
+        double tb = 0;
+        for (int i = 0; i < 122; i++) { tb += 0.5; qb.tick(tb); }       // 等待 1 min 走完，进加料步
+        CHECK(qb.status().index == 1 && ob.asked.size() == 1);
+        std::vector<Step> e = s4;
+        e[2].minutes = 30;
+        CHECK(!qb.load(e));                                             // 跑着：不许
+        CHECK(std::string(qb.load_refusal(e)) == "序列正在运行，先暂停再改");
+        ob.dosed = 0.4; tb += 0.5; qb.tick(tb);                         // 20 mL 加了 8
+        CHECK(qb.pause(tb));
+        const double prog = qb.status().step_progress;
+        // 改后面的参数、加一步、删一步：都行，而且「走到第几步」的账不动
+        CHECK(qb.load(e) && qb.steps()[2].minutes == 30 && qb.status().index == 1 && qb.status().state == SeqState::Paused);
+        CHECK(qb.status().step_progress == prog);
+        e.push_back(s4[0]); e.push_back(s4[0]);
+        CHECK(qb.load(e) && qb.status().count == 6);
+        { std::vector<Step> seven = e; seven.push_back(s4[0]); CHECK(!qb.load(seven)); }     // 改完仍然最多 6 步
+        e.resize(3);
+        CHECK(qb.load(e) && qb.status().count == 3);
+        { std::vector<Step> only = {s4[0], s4[1]}; CHECK(qb.load(only) && qb.status().count == 2); CHECK(qb.load(e)); }   // 后面的全删光也行
+        // 正在做的这一步（加料）不许动：换了它再继续，就会照新的量再加一遍
+        { std::vector<Step> bad = e; bad[1].dose.volume_ml = 50; CHECK(!qb.load(bad)); }
+        { std::vector<Step> bad = e; bad[0].minutes = 2; CHECK(!qb.load(bad)); }            // 做完的也不许动
+        { std::vector<Step> bad = {s4[0]}; CHECK(!qb.load(bad)); }                            // 更不许删
+        CHECK(qb.steps()[1].dose.volume_ml == 20 && qb.status().count == 3);                 // 被拒的那几次什么都没留下
+        // 继续：加料只补没加完的 12 mL（账没被改序列冲掉），然后走的是改过的第 3 步
+        tb += 5; CHECK(qb.resume(tb));
+        CHECK(ob.asked.size() == 2 && std::fabs(ob.asked[1] - 12.0) < 1e-6);
+        ob.dosed = 1.0; tb += 0.5; qb.tick(tb);
+        CHECK(qb.status().index == 2);
+        for (int i = 0; i < 60 * 2 * 29; i++) { tb += 0.5; qb.tick(tb); }
+        CHECK(qb.status().index == 2 && qb.status().state == SeqState::Running);             // 原来的 10 min 早过了，改成 30 的还没完
+        for (int i = 0; i < 60 * 2 * 2; i++) { tb += 0.5; qb.tick(tb); }
+        CHECK(qb.status().state == SeqState::Done);                                          // 第 4 步删掉了，第 3 步就是最后一步
     }
 
     std::printf(fails ? "\n%d 项失败\n" : "任务序列：全部通过\n", fails);

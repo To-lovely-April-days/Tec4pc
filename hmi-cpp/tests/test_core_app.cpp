@@ -306,9 +306,40 @@ int main(int argc, char** argv) {
         CHECK(local({{"cmd", "state"}})["ch"][0]["seq"]["state"] == "paused");      // 还停在原地，没从头再来
         // 暂停中这一炉的记录不能关：继续以后还要往同一个文件里记
         CHECK(local({{"cmd", "state"}})["ch"][0]["run"].is_string());
+        // 暂停着改序列（用户 2026-12-01）：只许动没开始的步，数要过安全限值，改了记一条 seq.edit
+        {
+            const json w5 = {{"kind", "wait"}, {"minutes", 5}};
+            auto edit = [&](const json& steps) { return local({{"cmd", "seq.load"}, {"ch", 1}, {"steps", steps}}); };
+            CHECK(edit(json::array({{{"kind", "wait"}, {"minutes", 9}}}))["ok"] == false);                 // 正在做的这一步不许动
+            CHECK(edit(json::array())["ok"] == false);                                                      // 也不许删
+            CHECK(edit(json::array({w5, {{"kind", "reactor"}, {"target", 400.0}}}))["ok"] == false);        // 超安全限值（这个通道前面把釜内上限收到了 10 ℃）
+            CHECK(edit(json::array({w5, {{"kind", "reactor"}, {"target", 5.0}, {"arrive", "rate"}, {"rate_k_per_min", 99.0}}}))["ok"] == false);
+            CHECK(local({{"cmd", "seq.get"}, {"ch", 1}})["steps"].size() == 1);                             // 被拒的没留下
+            const long long before_id = local({{"cmd", "events"}, {"limit", 1}})["last_id"].get<long long>();
+            CHECK(edit(json::array({w5}))["ok"] == true);                                                   // 原样送回来：行，但不记
+            CHECK(local({{"cmd", "events"}, {"limit", 1}})["last_id"].get<long long>() == before_id);
+            CHECK(edit(json::array({w5, {{"kind", "reactor"}, {"target", 5.0}}, {{"kind", "wait"}, {"minutes", 20}}}))["ok"] == true);
+            CHECK(local({{"cmd", "seq.load"}, {"ch", 1}, {"reason", "析出偏慢"}, {"steps", json::array({w5, {{"kind", "reactor"}, {"target", 0.0}}})}})["ok"] == true);
+            const json ev = local({{"cmd", "events"}, {"after_id", before_id}, {"ch", 1}});
+            CHECK(ev["events"].size() == 2);
+            if (ev["events"].size() == 2) {
+                const json& a = ev["events"][0]; const json& b = ev["events"][1];
+                CHECK(a["kind"] == "seq.edit" && a["source"] == "touch" && a["ch"] == 1);
+                CHECK(a["text"].get<std::string>().find("新增第 2 步「釜内温度 5.0 ℃") != std::string::npos);
+                CHECK(a["text"].get<std::string>().find("新增第 3 步「等待 20 min」") != std::string::npos);
+                CHECK(b["text"].get<std::string>().find("第 2 步从「釜内温度 5.0 ℃，尽快到达」改成「釜内温度 0.0 ℃，尽快到达」") != std::string::npos);
+                CHECK(b["text"].get<std::string>().find("删掉原来的第 3 步「等待 20 min」") != std::string::npos);
+                // 修改原因是选填的：给了就跟在后面，没给（上面那一条）就没有这半句
+                CHECK(b["text"].get<std::string>().find("。原因：析出偏慢") != std::string::npos);
+                CHECK(a["text"].get<std::string>().find("原因") == std::string::npos);
+            }
+            CHECK(local({{"cmd", "state"}})["ch"][0]["seq"]["state"] == "paused" && local({{"cmd", "state"}})["ch"][0]["seq"]["count"] == 2);
+        }
         CHECK(local({{"cmd", "seq.resume"}, {"ch", 1}})["ok"] == true);
         run(2);
         CHECK(local({{"cmd", "state"}})["ch"][0]["run"].is_string());
+        // 继续以后又是「运行中」：改不了了
+        CHECK(local({{"cmd", "seq.load"}, {"ch", 1}, {"steps", json::array({{{"kind", "wait"}, {"minutes", 5}}})}})["ok"] == false);
         CHECK(local({{"cmd", "seq.end"}, {"ch", 1}})["ok"] == true);
         run(2);
     }

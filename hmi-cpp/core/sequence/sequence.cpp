@@ -4,14 +4,66 @@
 
 namespace tec {
 
-// 序列还占着这个通道：跑着、等人确认、或者暂停着。这三种状态下不许换步骤、也不许从头再开
+// 序列还占着这个通道：跑着、等人确认、或者暂停着。这三种状态下不许从头再开；换步骤只有暂停着时许，见 load_refusal
 static bool seq_holds_channel(SeqState s) {
     return s == SeqState::Running || s == SeqState::WaitingConfirm || s == SeqState::Paused;
 }
 
+static bool near(double a, double b) { return std::fabs(a - b) < 1e-9; }
+
+// 只比这种步骤用得着的那几项：界面把序列要回去、改完再送回来，用不着的项它可能照默认值填，
+// 那不算「改了」（和 store.cpp 里存盘时每种步骤只写自己那几项是同一张表）
+bool same_step(const Step& a, const Step& b) {
+    if (a.kind != b.kind) return false;
+    switch (a.kind) {
+        case StepKind::Reactor: case StepKind::Jacket:
+            return near(a.target.value, b.target.value) && a.target.arrive == b.target.arrive && near(a.target.rate_k_per_min, b.target.rate_k_per_min) &&
+                   near(a.target.duration_min, b.target.duration_min) && near(a.stir_rpm, b.stir_rpm);
+        case StepKind::Reflux: return near(a.reflux_delta_k, b.reflux_delta_k) && near(a.minutes, b.minutes) && near(a.stir_rpm, b.stir_rpm);
+        case StepKind::Crystal:
+            if (a.profile.size() != b.profile.size() || !near(a.stir_rpm, b.stir_rpm)) return false;
+            for (size_t i = 0; i < a.profile.size(); i++)
+                if (!near(a.profile[i].target, b.profile[i].target) || !near(a.profile[i].minutes, b.profile[i].minutes)) return false;
+            return true;
+        case StepKind::Stir: return near(a.stir_rpm, b.stir_rpm);
+        case StepKind::Wait: return near(a.minutes, b.minutes);
+        case StepKind::Dose: {
+            const DoseParams& x = a.dose; const DoseParams& y = b.dose;
+            return x.pump == y.pump && x.mode == y.mode && x.liquid == y.liquid && near(x.volume_ml, y.volume_ml) && near(x.rate_ml_min, y.rate_ml_min) &&
+                   x.sync_with_temp == y.sync_with_temp && near(x.ph_target, y.ph_target) && near(x.ph_band, y.ph_band) &&
+                   near(x.max_rate_ml_min, y.max_rate_ml_min) && near(x.max_volume_ml, y.max_volume_ml) && near(x.hold_min, y.hold_min);
+        }
+        case StepKind::Pause: return a.message == b.message;
+    }
+    return false;
+}
+
+// 这一份步骤现在换不换得上去；换得上是 nullptr，换不上给一句整话（界面拿去查词表，所以不拼句子）。
+//
+// 暂停着时许改，但只许动还没开始的那些步（用户 2026-12-01 定的）：做完的和正在做的这一步一个字都不能变。
+// 理由和「暂停中不许从头再开」是同一个——这一步做到一半的账（加了多少毫升、走了多少秒）是按原来那一步记的，
+// 把它换掉再「继续」，加料步就会照新的量再加一遍。
+// 跑着的时候照旧不许：换的那一下和节拍线程走到下一步是同一刻的话，改的到底是「下一步」还是「这一步」说不清
+const char* SequenceRunner::load_refusal(const std::vector<Step>& steps) const {
+    if (static_cast<int>(steps.size()) > kMaxSteps) return "序列最多 6 步";
+    if (st_.state == SeqState::Running || st_.state == SeqState::WaitingConfirm) return "序列正在运行，先暂停再改";
+    if (st_.state != SeqState::Paused) return nullptr;
+    const size_t kept = static_cast<size_t>(st_.index) + 1;          // 做完的 + 正在做的这一步
+    if (steps.size() < kept) return "已经做完的步骤和正在做的这一步不能删";
+    for (size_t i = 0; i < kept; i++)
+        if (!same_step(steps[i], steps_[i])) return "已经做完的步骤和正在做的这一步不能改，只能改后面还没开始的";
+    return nullptr;
+}
+
 bool SequenceRunner::load(const std::vector<Step>& steps) {
-    if (seq_holds_channel(st_.state)) return false;   // 已开始的（包括暂停着的）序列不可增改
-    if (static_cast<int>(steps.size()) > kMaxSteps) return false;
+    if (load_refusal(steps)) return false;
+    if (st_.state == SeqState::Paused) {
+        // 暂停着改：走到哪一步、这一步做了多久、加了多少料的账全都原样留着，只是后面的步骤换了。
+        // 前面那几步验过是一模一样的，整份换上去也就等于只换了后面
+        steps_ = steps;
+        st_.count = static_cast<int>(steps_.size());
+        return true;
+    }
     steps_ = steps;
     st_ = SeqStatus();
     st_.count = static_cast<int>(steps_.size());

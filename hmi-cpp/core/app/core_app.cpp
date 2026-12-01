@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <cmath>
+#include <cstdio>
 #include <set>
 
 using json = nlohmann::json;
@@ -54,10 +55,10 @@ Target target_from(const json& j) {
 // 只看不改的命令。别的命令都会改变设备或存盘的状态，远程控制关着的时候 PC 不许下
 // runs.files / runs.read / events 也在这里：PC 把记录拿走、看事件日志，不会改变设备的任何状态，
 // 关了「允许远程控制」照样给（PC 那边的数据归档靠它们）
-const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "runs.files", "runs.read", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "net.status", "hello"};
+const std::set<std::string> kReadOnly = {"state", "seq.get", "recipe.list", "recipe.get", "alarm.list", "limits.get", "settings.get", "runs.list", "runs.files", "runs.read", "gains.get", "events", "profile.get", "trend.get", "comm.status", "sys.info", "drives.list", "ports.list", "ports.scan.status", "tune.status", "net.status", "hello", "auth.status"};
 
 // PC 那边按这张表判断「这台设备的核心认不认得这几条命令」，老版本的核心没有这一项
-const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "net", "tls1.2"};
+const char* const kFeatures[] = {"runs.files", "runs.read", "events", "alarm.keys", "alarm.history", "sys.set_name", "net", "tls1.2", "seq.edit_paused", "users"};
 
 // 一条报警交给外面的样子。触摸屏用的那几样（id t ch title title_t args action acked）原样保留；
 // 新加的是 PC 要的：稳定的 key、了结没有、几点报的 / 几点没的 / 几点谁确认的。
@@ -135,6 +136,7 @@ ChannelConfig CoreApp::make_channel_cfg(int c) const {
 
 CoreApp::CoreApp(ReactorHardware& hw, AuxHardware& aux, const std::string& data_dir, const std::string& gain_table_path)
     : dir_(data_dir), settings_(AppSettings::load(data_dir)), recipes_(data_dir) {
+    users_ = std::make_unique<UserStore>(data_dir);
     boot_devices_ = settings_.devices;            // 开机那一刻的设备参数，留着和改过之后的比
     gain_path_[0] = gain_table_path;
     gain_path_[1] = (std::filesystem::u8path(data_dir) / "gain-table-ch2.csv").u8string();
@@ -186,7 +188,9 @@ void CoreApp::begin_run(int ch, const std::string& name, double t) {
 }
 
 std::string CoreApp::who_of(bool remote, const std::string& from) const {
-    if (!remote) return std::string();
+    // 触摸屏上登录着人：记他的姓名（事件的 source 还是 touch，who 原来是空的，现在是人名）。
+    // 主程序自己下的命令（from = core）不算在谁头上
+    if (!remote) { const User* u = from == "core" ? nullptr : op(); return u ? u->name : std::string(); }
     auto it = pc_names_.find(from);
     return it != pc_names_.end() && !it->second.empty() ? it->second : from;
 }
@@ -296,6 +300,7 @@ std::string CoreApp::state_json() {
     int unacked = 0;
     for (auto& al : station_->alarms()) unacked += !al.acked;
     j["alarms_unacked"] = unacked;
+    j["auth"] = auth_json();            // 要不要登录、现在登录着谁（触摸屏每拍都看这一项）
     j["ch"] = json::array();
     for (int c = 0; c < 2; c++) {
         const ChannelSnapshot& x = s.ch[c];
@@ -530,14 +535,18 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             pc_.who = it != pc_names_.end() && !it->second.empty() ? it->second : from;
         }
         if (cmd == "state") { std::lock_guard<std::mutex> g(m_); r = json::parse(state_json()); }
-        else if (remote && !settings_.tcp.allow_remote_control && !kReadOnly.count(cmd)) r = fail("触摸屏上关了「允许远程控制」，PC 只能看");
+        // user.* 不归「允许远程控制」管：它管的是账号，不是这台设备在干什么，而且每一条自己带着管理员的账号密码
+        else if (remote && !settings_.tcp.allow_remote_control && !kReadOnly.count(cmd) && cmd.rfind("user.", 0) != 0) r = fail("触摸屏上关了「允许远程控制」，PC 只能看");
+        // 要登录、角色够不够：在分给下面两处之前先问一遍（改网络那几条走的是不拿锁的那一处，也得管住）
+        else if (const Text deny = [&]() { std::lock_guard<std::mutex> g(m_); return login_refusal(cmd, q, remote, from); }(); !deny.t.empty()) r = fail(deny);
         else if (handle_unlocked(cmd, q, r, remote, from)) {}
         else {
             std::lock_guard<std::mutex> g(m_);
             const int c = q.value("ch", 1) - 1;                       // 命令里通道从 1 数
             const bool needs_ch = cmd.rfind("temp.", 0) == 0 || cmd.rfind("stir.", 0) == 0 || cmd.rfind("dose.", 0) == 0 || cmd.rfind("seq.", 0) == 0 || cmd.rfind("limits.", 0) == 0 || cmd.rfind("tune.", 0) == 0 || (q.contains("ch") && cmd.rfind("gains.", 0) == 0);
             const double t = station_->snapshot().t;
-            const std::string who = remote ? "PC" : "触摸屏";
+            // 这一炉自己的记录里那句「谁：做了什么」：触摸屏上登录着人就写他的姓名
+            const std::string who = remote ? "PC" : (from != "core" && op()) ? op()->name : "触摸屏";
             // 事件日志里记「谁做的」：PC 记它的名字（hello 报过的）或地址；主程序自己下的（退出前停机）记成核心
             const std::string ev_src = remote ? "pc" : from == "core" ? "core" : "touch";
             const std::string ev_who = who_of(remote, from);
@@ -556,7 +565,8 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             // trend.get / profile.set / mark.add 这些也拿 ch 当下标使，ch:99 会越界——
             // 而且它们是只读命令，关了「允许远程控制」也挡不住，局域网里谁发一条都能把核心打死
             //（用户 2026-11-29 报的，照着发了一条，核心当场退出）
-            if ((needs_ch || q.contains("ch")) && (c < 0 || c > 1)) r = fail("通道只能是 1 或 2");
+            if (cmd.rfind("auth.", 0) == 0 || cmd.rfind("user.", 0) == 0) r = handle_auth(cmd, q, remote, from);
+            else if ((needs_ch || q.contains("ch")) && (c < 0 || c > 1)) r = fail("通道只能是 1 或 2");
             // 序列或自整定在跑的时候，手动的控温 / 搅拌 / 加料命令要受控
             else if (!offline_reason.empty() && (cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" || cmd == "seq.start" || cmd == "tune.start"))
                 r = fail(offline_reason);
@@ -633,7 +643,31 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             else if (cmd == "seq.load") {
                 std::vector<Step> steps;
                 if (!q.contains("steps") || !steps_from_json(q["steps"].dump(), steps)) r = fail("步骤不对，或者超过了 6 步");
-                else if (!ch_[c].seq->load(steps)) r = fail("序列已经开始，不能增改");
+                else if (const char* why = ch_[c].seq->load_refusal(steps)) r = fail(why);
+                else if (ss == SeqState::Paused) {
+                    // 暂停着改序列（用户 2026-12-01 定的）：只许动还没开始的步，上面 load_refusal 已经验过前面几步没变。
+                    // 新换上去的每一步再过一遍数的范围——暂停着改完一点「继续」就直接照着做了，
+                    // 不像没开始的序列，开始之前人还会再看一眼
+                    const std::vector<Step> before = ch_[c].seq->steps();
+                    const int first = ch_[c].seq->status().index + 1;         // 第一个还没开始的步（从 0 数）
+                    const SafetyLimits L = station_->limits(c);
+                    Text bad;
+                    for (int i = first; i < static_cast<int>(steps.size()) && bad.t.empty(); i++) bad = step_out_of_range(steps[i], i + 1, L);
+                    std::string what = seq_edit_text(before, steps, first);
+                    // 修改原因：选填（用户 2026-12-01 定的）。给了就跟在后面一起记，没给不硬凑一句
+                    const std::string reason = q.contains("reason") && q["reason"].is_string() ? q["reason"].get<std::string>() : std::string();
+                    if (!what.empty() && !reason.empty()) what += "。原因：" + reason;
+                    if (!bad.t.empty()) r = fail(bad);
+                    else if (what.empty()) {}                                  // 送回来的和原来一模一样：什么都没改，不记
+                    else if (!ch_[c].seq->load(steps)) r = fail("序列改不了");
+                    else {
+                        recipes_.save_channel(c, steps);
+                        // 谁、什么时候、把第几步从什么改成了什么：整机事件日志一条，这一炉自己的记录里也一条
+                        log_event(c, ev_src, ev_who, "seq.edit", what);
+                        note(what);
+                    }
+                }
+                else if (!ch_[c].seq->load(steps)) r = fail("序列改不了");
                 else recipes_.save_channel(c, steps);
             }
             else if (cmd == "seq.start") {
@@ -1131,6 +1165,85 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
     }
     if (q.contains("id")) r["id"] = q["id"];
     return r.dump();
+}
+
+// ── 账号：谁登录着、这条命令让不让下 ──
+// 只管触摸屏这一头。PC 那头不在这儿拦：工作站有它自己的登录，它下的命令记的是它报上来的名字（hello），
+// 能不能动这台设备由「允许远程控制」那个开关管。主程序自己下的（from = core，退出前停机）也不拦
+
+const User* CoreApp::op() const {
+    if (op_id_.empty()) return nullptr;
+    const User* u = users_->find(op_id_);
+    return u && !u->disabled ? u : nullptr;
+}
+
+json CoreApp::auth_json() const {
+    json j = {{"required", require_login_}, {"user", nullptr}};
+    if (const User* u = op()) j["user"] = {{"id", u->id}, {"name", u->name}, {"role", u->role}, {"must_change", u->must_change}};
+    return j;
+}
+
+Text CoreApp::login_refusal(const std::string& cmd, const json& q, bool remote, const std::string& from) const {
+    if (!require_login_ || remote || from == "core") return Text{};
+    if (kReadOnly.count(cmd) || cmd.rfind("auth.", 0) == 0 || cmd.rfind("user.", 0) == 0) return Text{};
+    // 不登录也能做的两件：确认报警（报警响着不能因为没人登录就按不掉），换界面语言（登录页上就要看得懂）
+    const bool lang_only = cmd == "settings.set" && q.contains("ui_lang") && q.size() == 2;
+    if (cmd == "alarm.ack" || lang_only) return Text{};
+    const User* u = op();
+    if (!u) return Text{"先登录才能操作", {}};
+    if (u->must_change) return Text{"先把初始密码改掉才能操作", {}};
+    if (u->role == "viewer") return Text{"这个账号只能查看，不能操作", {}};
+    if (u->role == "admin") return Text{};
+    // 操作员：能运行、编序列和配方、加料、导出；下面这些要管理员——安全限值、PID、通信和网络、设备名称、退出和重启
+    static const std::set<std::string> admin_only = {"limits.set", "gains.set", "gains.reload", "tune.start", "sys.set_name", "sys.cert.regen",
+                                                     "sys.exit", "sys.restart", "ports.scan", "ports.apply"};
+    const bool admin_setting = cmd == "settings.set" && (q.contains("device") || q.contains("tcp") || q.contains("fast_boost_max") || q.contains("tune") || q.contains("limits"));
+    if (admin_only.count(cmd) || cmd.rfind("net.", 0) == 0 || admin_setting) return Text{"这一项要管理员账号才能改", {}};
+    return Text{};
+}
+
+static std::string lim1(double v) { char b[32]; std::snprintf(b, sizeof b, "%.1f", v); return b; }
+
+// 暂停着改序列：新换上去的一步里的数出没出范围（写在这个文件里而不是 core_events.cpp：这几句要上屏，词表只扫这个文件）。温度看这个通道现在的安全限值（釜内那两条操作人收紧过的话按收紧后的算），
+// 别的数照触摸屏编辑框的范围（ui/src/seq_page.inc 那张表）——PC 端走的是同一条命令，拦在核心这儿两边都管得住
+Text CoreApp::step_out_of_range(const Step& s, int n, const SafetyLimits& lim) {
+    const std::string no = std::to_string(n);
+    auto out = [&](double v, double lo, double hi) { return !std::isfinite(v) || v < lo || v > hi; };
+    if (s.kind == StepKind::Reactor && out(s.target.value, lim.tr_min, lim.tr_max))
+        return compose("第 {0} 步的目标温度超出了安全限值（{1} … {2} ℃）", {val(no), val(lim1(lim.tr_min)), val(lim1(lim.tr_max))});
+    if (s.kind == StepKind::Jacket && out(s.target.value, lim.tj_min, lim.tj_max))
+        return compose("第 {0} 步的目标温度超出了安全限值（{1} … {2} ℃）", {val(no), val(lim1(lim.tj_min)), val(lim1(lim.tj_max))});
+    if (s.kind == StepKind::Reactor || s.kind == StepKind::Jacket) {
+        if (s.target.arrive == Arrive::Rate && out(s.target.rate_k_per_min, 0.01, 20)) return compose("第 {0} 步的升降温速率要在 0.01 … 20 ℃/min 之间", {val(no)});
+        if (s.target.arrive == Arrive::Duration && out(s.target.duration_min, 1, 600)) return compose("第 {0} 步的到达用时要在 1 … 600 min 之间", {val(no)});
+        // 速率还不能比这个通道的变温速率上限快：照着跑就是自己把联锁触发了
+        if (s.target.arrive == Arrive::Rate && lim.rate_max_k_per_min > 0 && s.target.rate_k_per_min > lim.rate_max_k_per_min)
+            return compose("第 {0} 步的升降温速率超过了变温速率上限 {1} K/min", {val(no), val(lim1(lim.rate_max_k_per_min))});
+    }
+    if (s.kind == StepKind::Crystal) {
+        if (s.profile.empty() || s.profile.size() > 12) return compose("第 {0} 步的结晶曲线要 1 到 12 段", {val(no)});
+        for (const ProfileSegment& g : s.profile) {
+            if (out(g.target, lim.tr_min, lim.tr_max)) return compose("第 {0} 步的目标温度超出了安全限值（{1} … {2} ℃）", {val(no), val(lim1(lim.tr_min)), val(lim1(lim.tr_max))});
+            if (out(g.minutes, 0, 6000)) return compose("第 {0} 步的结晶曲线里有一段的用时不对", {val(no)});
+        }
+    }
+    if (s.kind == StepKind::Reflux && out(s.reflux_delta_k, 1, 30)) return compose("第 {0} 步的「夹套比釜内高」要在 1 … 30 K 之间", {val(no)});
+    if ((s.kind == StepKind::Reflux || s.kind == StepKind::Wait) && out(s.minutes, 1, 600)) return compose("第 {0} 步的时长要在 1 … 600 min 之间", {val(no)});
+    // 搅拌：温度步上 < 0 是「不变」；搅拌步自己必须给个数
+    const bool has_stir = s.kind == StepKind::Reactor || s.kind == StepKind::Jacket || s.kind == StepKind::Reflux || s.kind == StepKind::Crystal || s.kind == StepKind::Stir;
+    if (has_stir && (!std::isfinite(s.stir_rpm) || s.stir_rpm > 1000 || (s.kind == StepKind::Stir && s.stir_rpm < 0))) return compose("第 {0} 步的搅拌转速要在 0 … 1000 rpm 之间", {val(no)});
+    if (s.kind == StepKind::Dose) {
+        const DoseParams& d = s.dose;
+        if (d.pump != 1 && d.pump != 2) return compose("第 {0} 步的加料泵只能是 1 或 2", {val(no)});
+        if (d.mode == DoseMode::PhHold) {
+            if (out(d.ph_target, 0, 14) || out(d.ph_band, 0.05, 2) || out(d.max_rate_ml_min, 0.01, 50) || out(d.max_volume_ml, 0.1, 500) || out(d.hold_min, 1, 600))
+                return compose("第 {0} 步的 pH 反馈加料参数超出了范围", {val(no)});
+        } else {
+            if (out(d.volume_ml, 0.1, 500)) return compose("第 {0} 步的加料体积要在 0.1 … 500 mL 之间", {val(no)});
+            if (d.mode == DoseMode::Rate && out(d.rate_ml_min, 0.01, 50)) return compose("第 {0} 步的加料流量要在 0.01 … 50 mL/min 之间", {val(no)});
+        }
+    }
+    return Text{};
 }
 
 }  // namespace tec

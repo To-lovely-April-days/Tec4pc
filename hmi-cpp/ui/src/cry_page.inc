@@ -245,7 +245,7 @@ bool cry_action(const std::string& a) {
         // 从任务序列的结晶步骤进来：编辑器在设备控制页上，先切过去，改完再回来
         SeqView& v = sv[ci];
         if (v.steps.empty() || v.steps[v.sel].value("kind", "") != "crystal") return true;
-        if (seq_locked(ci)) { v.msg = "已开始的序列不可增改"; refresh(); return true; }
+        { const std::string why = seq_edit_refusal(ci, v.sel); if (!why.empty()) { v.msg = why; refresh(); return true; } }
         cry_open_editor(ci, v.steps[v.sel].value("profile", json::array()), true, v.sel);
         ch_tab = 0; show(channel_page());
         return true;

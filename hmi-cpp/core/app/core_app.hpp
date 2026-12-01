@@ -11,6 +11,7 @@
 #include "../../net/net_config.hpp"
 #include "../../third_party/nlohmann/json.hpp"
 #include "../data/alarm_store.hpp"
+#include "../data/user_store.hpp"
 #include "../data/event_log.hpp"
 #include "../data/run_recorder.hpp"
 #include "../data/store.hpp"
@@ -42,6 +43,9 @@ public:
     std::string handle(const std::string& line, bool remote, const std::string& from = std::string());
     double period_s() const { return cfg_[0].inner_period_s; }
     const AppSettings& settings() const { return settings_; }
+    // 触摸屏要不要先登录才能操作。真机上的主程序开着它；测试和「--no-login」不开，那时候和没有账号这回事之前一样。
+    // 做成开关而不是写死：账号是 2026-12-01 才加的，原来那几百条测试都是不登录直接下命令的
+    void require_login(bool on) { std::lock_guard<std::mutex> g(m_); require_login_ = on; }
     size_t gain_rows(int ch = 0) const { return (ch >= 0 && ch < 2) ? table_[ch].rows().size() : 0; }      // 0 = 增益表没装上，内环不出力（主程序开机要喊一声）
     std::string data_dir() const { return dir_; }
     // 通信设置页要看的东西（各设备连没连上、连着哪些 PC、本机地址）核心自己不知道，由主程序接进来：返回一个 json 对象的文本
@@ -130,6 +134,19 @@ private:
     // 每一拍比一比序列和加料的状态，变了就记一条（换步、做完、出错、等人确认、加料开始 / 结束）
     void watch_changes();
     std::string who_of(bool remote, const std::string& from) const;     // 要拿着 m_ 调
+    // ── 账号（auth.* 是触摸屏登录用的，user.* 是 PC 工作站管账号用的；都在 core_auth.cpp）──
+    nlohmann::json handle_auth(const std::string& cmd, const nlohmann::json& q, bool remote, const std::string& from);
+    // 这条命令现在让不让下（要登录、角色够不够）；让下是空的 Text
+    Text login_refusal(const std::string& cmd, const nlohmann::json& q, bool remote, const std::string& from) const;     // 要拿着 m_ 调
+    nlohmann::json auth_json() const;                  // state 里的 auth 那一项
+    const User* op() const;                            // 触摸屏上现在登录着的人；没人登录是 nullptr
+    std::unique_ptr<UserStore> users_;
+    std::string op_id_;                                // 触摸屏上现在登录着谁（账号名）；空 = 没人登录
+    bool require_login_ = false;
+    // 暂停着改序列时用的两样（都在 core_events.cpp）：
+    // 一步里的数出没出范围（没出是空的 Text；n = 第几步，从 1 数）；改动写成一句给人看的话（没改动是空的）
+    static Text step_out_of_range(const Step& s, int n, const SafetyLimits& lim);
+    static std::string seq_edit_text(const std::vector<Step>& before, const std::vector<Step>& after, int first);
     // 不拿核心那把大锁的几条只读命令：读文件、翻日志可能要好一会儿，不能挡着节拍线程
     bool handle_unlocked(const std::string& cmd, const nlohmann::json& q, nlohmann::json& r, bool remote, const std::string& from);
     ChannelConfig make_channel_cfg(int ch) const;

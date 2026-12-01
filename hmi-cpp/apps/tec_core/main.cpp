@@ -1,6 +1,7 @@
 // 控制核心主程序（没有界面）。开机自启、一直跑：连设备、控温、跑序列、记数据、对外开 TCP。
-//   tec_core [--data 数据目录] [--gains 增益表.csv] [--sim] [--port 端口]
+//   tec_core [--data 数据目录] [--gains 增益表.csv] [--sim] [--port 端口] [--no-login]
 //   --sim   不连真设备，用仿真的釜（开发界面、演示用）
+//   --no-login   触摸屏不用登录就能操作（开发、演示用）。不带它：要先登录，出厂账号 admin / 123456，第一次登录必须改密码
 #include "../../third_party/nlohmann/json.hpp"
 #include "../../core/app/core_app.hpp"
 #include "../../core/app/port_scan.hpp"
@@ -83,10 +84,12 @@ int main(int argc, char** argv) {
 #endif
     std::string data = "data", gains;
     bool sim = false;
+    bool login = true;       // 触摸屏要先登录才能操作。--no-login：不用登录（开发、演示用，和加账号之前一样）
     int port = -1;
     for (int i = 1; i < argc; i++) {
         const std::string a = argv[i];
         if (a == "--sim") sim = true;
+        else if (a == "--no-login") login = false;
         else if (a == "--data" && i + 1 < argc) data = tec::fs_path(argv[++i]).u8string();
         else if (a == "--gains" && i + 1 < argc) gains = tec::fs_path(argv[++i]).u8string();
         else if (a == "--port" && i + 1 < argc) port = std::atoi(argv[++i]);
@@ -157,6 +160,7 @@ int main(int argc, char** argv) {
         ah = &real->aux();
     }
     tec::CoreApp app(*rh, *ah, data, gains);
+    app.require_login(login);
     // 增益表是内环的命根子：一行都没读到的话 PID 参数全是 0，出力永远 0 %，看着在控温其实不出力。
     // 所以开机就喊一声（而且这种状态下核心不让开始控温，见 core_app 的 temp.start）
     if (app.gain_rows(0) == 0 || app.gain_rows(1) == 0) std::printf("增益表没读全（通道1: %d 行, 通道2: %d 行）：可在触摸屏「PID 整定」页执行一键自整定\n", static_cast<int>(app.gain_rows(0)), static_cast<int>(app.gain_rows(1)));

@@ -6,6 +6,8 @@
 // 放在这个它不扫的文件里，两边都干净。
 #include "core_app.hpp"
 #include "../../third_party/nlohmann/json.hpp"
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 using json = nlohmann::json;
@@ -21,6 +23,39 @@ const char* step_kind_name(StepKind k) {
         case StepKind::Reactor: return "釜内温度"; case StepKind::Jacket: return "夹套温度"; case StepKind::Reflux: return "蒸回流";
         case StepKind::Crystal: return "结晶"; case StepKind::Stir: return "搅拌转速"; case StepKind::Wait: return "等待";
         case StepKind::Dose: return "加料"; default: return "暂停确认";
+    }
+}
+
+std::string f2s(double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return b; }
+
+// 一步写成一句话，改序列的事件里用：「釜内温度 60.0 ℃，按 1.00 ℃/min」「加料 泵 1，20.0 mL，0.50 mL/min」。
+// 这种步骤用得着的数都要写出来——事件是拿来回答「从什么改成了什么」的，只写个步骤类型等于没记
+std::string step_text(const Step& s) {
+    std::string t = step_kind_name(s.kind);
+    auto stir = [&]() { return s.stir_rpm >= 0 ? "，搅拌 " + f0s(s.stir_rpm) + " rpm" : std::string(); };
+    switch (s.kind) {
+        case StepKind::Reactor: case StepKind::Jacket:
+            t += " " + f1s(s.target.value) + " ℃";
+            if (s.target.arrive == Arrive::Rate) t += "，按 " + f2s(s.target.rate_k_per_min) + " ℃/min";
+            else if (s.target.arrive == Arrive::Duration) t += "，" + f0s(s.target.duration_min) + " min 内到";
+            else t += "，尽快到达";
+            return t + stir();
+        case StepKind::Reflux: return t + " 夹套比釜内高 " + f1s(s.reflux_delta_k) + " K，" + f0s(s.minutes) + " min" + stir();
+        case StepKind::Crystal: {
+            t += " " + std::to_string(s.profile.size()) + " 段：";
+            for (size_t i = 0; i < s.profile.size(); i++) t += (i ? " → " : "") + f1s(s.profile[i].target) + " ℃ / " + f0s(s.profile[i].minutes) + " min";
+            return t + stir();
+        }
+        case StepKind::Stir: return t + " " + f0s(std::max(0.0, s.stir_rpm)) + " rpm";
+        case StepKind::Wait: return t + " " + f0s(s.minutes) + " min";
+        case StepKind::Dose: {
+            const DoseParams& d = s.dose;
+            t += " 泵 " + std::to_string(d.pump) + (d.liquid.empty() ? std::string() : "（" + d.liquid + "）");
+            if (d.mode == DoseMode::PhHold) return t + "，pH 反馈 " + f2s(d.ph_target) + " ± " + f2s(d.ph_band) + "，最大 " + f2s(d.max_rate_ml_min) + " mL/min、" + f1s(d.max_volume_ml) + " mL，维持 " + f0s(d.hold_min) + " min";
+            if (d.mode == DoseMode::AtOnce) return t + "，一次加入 " + f1s(d.volume_ml) + " mL";
+            return t + "，" + f1s(d.volume_ml) + " mL，" + f2s(d.rate_ml_min) + " mL/min";
+        }
+        default: return t + (s.message.empty() ? std::string() : "「" + s.message + "」");
     }
 }
 }  // namespace
@@ -111,7 +146,8 @@ void CoreApp::log_command(const std::string& cmd, const json& q, const json& r, 
     else if (cmd == "stir.set") text = num_or("rpm", 0.0) > 0 ? "搅拌设为 " + f0s(num_or("rpm", 0.0)) + " rpm" : "停止搅拌";
     else if (cmd == "dose.start" && chan) { const DoseStatus d = aux_->snapshot().dose[c]; text = "手动加料：泵 " + std::to_string(d.pump) + "，" + f1s(d.target_ml) + " mL"; }
     else if (cmd == "dose.stop" && x.was_dosing) text = "停止加料";
-    else if (cmd == "seq.load" && chan) text = "装入序列（" + std::to_string(ch_[c].seq->steps().size()) + " 步）";
+    // 暂停着改序列那一种已经在命令那儿记过一条 seq.edit 了（带着改了什么），这里不再记一条「装入」
+    else if (cmd == "seq.load" && chan && x.ss != SeqState::Paused) text = "装入序列（" + std::to_string(ch_[c].seq->steps().size()) + " 步）";
     else if (cmd == "seq.start" && chan) text = "开始序列「" + (q.contains("name") && q["name"].is_string() ? q["name"].get<std::string>() : std::string("未命名序列")) + "」（" + std::to_string(ch_[c].seq->steps().size()) + " 步）";
     else if (cmd == "seq.pause" && chan) text = "暂停序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
     else if (cmd == "seq.resume" && chan) text = "继续序列（第 " + std::to_string(ch_[c].seq->status().index + 1) + " 步）";
@@ -143,6 +179,24 @@ void CoreApp::log_command(const std::string& cmd, const json& q, const json& r, 
         for (auto it = q.begin(); it != q.end(); ++it) if (it.key() != "cmd" && it.key() != "id") keys += (keys.empty() ? "" : "、") + it.key();
         log_event(-1, src, who, "settings.set", "改了设置：" + keys);
     }
+}
+
+// 暂停着改序列这件事写成一句话：第几步从什么改成了什么、加了哪步、删了哪步。按位置一格一格比——
+// 在中间插一步，后面几步都会写成「改」，啰嗦一点，但每一句都是真的；猜「这其实是插入」猜错了反而是假话。
+// first = 第一个还没开始的步（从 0 数），它前面的不许动，不用比。一处都没变返回空
+std::string CoreApp::seq_edit_text(const std::vector<Step>& before, const std::vector<Step>& after, int first) {
+    std::string out;
+    auto add = [&](const std::string& one) { out += (out.empty() ? "" : "；") + one; };
+    const int n = static_cast<int>(std::max(before.size(), after.size()));
+    for (int i = std::max(0, first); i < n; i++) {
+        const bool was = i < static_cast<int>(before.size()), now = i < static_cast<int>(after.size());
+        const std::string no = "第 " + std::to_string(i + 1) + " 步";
+        if (was && now) { if (!same_step(before[i], after[i])) add(no + "从「" + step_text(before[i]) + "」改成「" + step_text(after[i]) + "」"); }
+        else if (now) add("新增" + no + "「" + step_text(after[i]) + "」");
+        else add("删掉原来的" + no + "「" + step_text(before[i]) + "」");
+    }
+    if (out.empty()) return out;
+    return "暂停中改序列（现在共 " + std::to_string(after.size()) + " 步）：" + out;
 }
 
 }  // namespace tec

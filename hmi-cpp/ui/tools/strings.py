@@ -93,7 +93,8 @@ def collect():
     #（net.status 的 doing / last_error 原样摆到屏上）
     for f in ('core/app/core_app.cpp', 'core/station/station.cpp', 'core/station/aux_runner.cpp',
               'core/sequence/sequence.cpp', 'core/app/real_devices.cpp', 'core/app/port_scan.cpp',
-              'core/station/aux_hardware.cpp', 'net/net_config.cpp'):
+              'core/station/aux_hardware.cpp', 'net/net_config.cpp',
+              'core/app/core_auth.cpp', 'core/data/user_store.cpp'):
         for line in (ROOT / f).read_text(encoding='utf-8').splitlines():
             line = re.sub(r'//.*', '', line)
             for lit in c_literals(line):

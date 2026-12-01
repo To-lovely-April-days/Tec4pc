@@ -71,7 +71,12 @@ DEFAULT_FILL = '180.0'
 #     这里没收，量出来是假重叠
 #   · det.badge —— 牌子的宽度也是现算的；ctl.temp.status.sub 只摆得下「釜内控温 Tr」那三句，
 #     抽到它名下的长句是同文件里别的变量带进来的
-NOISY = {'seq.chip', 'ex.chip', 'cv.seg', 'pg.info', 'det.badge', 'ctl.temp.status.sub',
+#   · seq.chip2 / seq.edit.tip —— 也是现算宽度的胶囊（暂停着改序列时用，见 seq_page.inc）；
+#     seq.edit.tip 出来的时候它底下那两个键（新建 / 从配方库）是收起来的，这里没收，量出来是假重叠
+#   · lg.err / um.since —— 登录页和用户菜单上那一行只显示登录、改密码的回话（一共七八句，都短，
+#     2026-12-01 加的时候一句一句量过，中英文都放得下）；抽到它们名下的是核心所有的话，
+#     串口报错那种长句进不到这儿来，量出来几十条全是假的
+NOISY = {'seq.chip', 'seq.chip2', 'seq.edit.tip', 'lg.err', 'um.since', 'ex.chip', 'cv.seg', 'pg.info', 'det.badge', 'ctl.temp.status.sub',
          'ctl.target', 'ctl.target.u', 'ctl.target.l', 'ctl.run.t1', 'sf.chip', 'cv.desc',
          'f.arr', 'f.arr.u', 'f.arr.l', 'f.stir', 'f.target.l', 'det.title',
 #   · head.mode —— 通道标题栏那一行是三个固定词拼的（手动/程序 · 在干什么 · 控温方式），

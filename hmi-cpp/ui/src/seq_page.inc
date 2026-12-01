@@ -3,7 +3,13 @@
 // 做法：序列以控制核心里那一份为准。进这一页、或者序列状态变了，就向核心要一次（seq.get）；
 // 每改一处（加一步、删一步、改一个数）马上整份发回核心（seq.load），再要回来显示——
 // 这样 PC 端和触摸屏同时在看时，两边看到的永远是同一份，也不会出现「屏上改了但没存进去」。
-// 核心在序列跑起来以后不收改动，所以跑着的时候这里所有的改动键都不起作用，只给一句提示。
+// 核心在序列跑着的时候不收改动，所以跑着的时候这里所有的改动键都不起作用，只给一句提示。
+//
+// 暂停着是另一回事（用户 2026-12-01 定的）：可以改还没开始的步骤——改参数、加、删。这时候不是改一处发一处，
+// 而是先攒在屏上（SeqView::draft），底栏出「放弃修改 / 应用修改」；点「应用修改」弹一张单子把改了什么逐条列出来，
+// 确认了才整份发给核心。为什么攒着：暂停中每发一次核心就记一条「改了序列」，手指头试着点两下就是两条记录；
+// 而且人要先看清楚「到底改了哪几处」再让它生效，这一下之后点「继续」机器就照着做了。
+// 做完的和正在做的那一步不能动（核心也会拦，见 SequenceRunner::load_refusal）。
 
 struct SeqView {
     json steps = json::array();
@@ -11,6 +17,10 @@ struct SeqView {
     std::string key;            // 上次向核心要步骤时的「状态 / 步数」，变了就重新要
     std::string msg;            // 核心不答应时给的那句话，显示在左下角
     std::string name;           // 这条序列的名字（新建时起的，或者装进来的配方名）；空着就在开始时按日期时间自动起
+    // 暂停着改序列用的三样：
+    json base = json::array();  // 核心里现在那一份（最近一次要回来的）。屏上改的和它比，才知道改了哪几处
+    bool draft = false;         // 屏上有还没发给核心的改动
+    std::string reason;         // 「应用修改」单子上填的修改原因（选填）
 };
 SeqView sv[2];
 
@@ -18,6 +28,7 @@ static constexpr int kParts = 8;
 struct SeqParts { bool built = false; lv_obj_t* scr[kParts] = {}; std::unique_ptr<Ui> ui[kParts]; lv_obj_t* arc[6] = {}; };
 std::map<std::string, SeqParts> seq_parts;      // 通道 1、通道 2 各有一页，各带一套参数区
 Page stepdlg;
+Page sedlg;                     // 「应用对序列的修改」那张单子
 int step_slot = -1;             // 步骤类型弹窗是给哪一步选的；-1 = 在末尾加一步
 
 static const char* kind_title(const std::string& k) {
@@ -84,14 +95,55 @@ bool seq_locked(int ci) const {
     // 暂停中也算「这一炉还在进行」：步骤不许改，页脚还是那几个键（用户 2026-11-29 要的暂停 / 继续）
     return qs == "running" || qs == "waiting_confirm" || qs == "paused";
 }
+// 下面三个问的都是核心报上来的状态。seq_locked 是「这一炉还在进行」（暂停也算），别的页面拿它挡着不让动；
+// 任务序列页自己要分得更细：跑着（一处都不许改）还是暂停着（后面的步骤许改）
+bool seq_running(int ci) const {
+    if (!st.is_object() || !st.contains("ch")) return false;
+    const std::string qs = st["ch"][ci]["seq"].value("state", "idle");
+    return qs == "running" || qs == "waiting_confirm";
+}
+bool seq_paused(int ci) const { return st.is_object() && st.contains("ch") && st["ch"][ci]["seq"].value("state", "idle") == "paused"; }
+int seq_index(int ci) const { return st.is_object() && st.contains("ch") ? st["ch"][ci]["seq"].value("index", 0) : 0; }
+// 第 target 步（从 0 数）现在改不改得了；改得了是空的，改不了给一句话
+std::string seq_edit_refusal(int ci, int target) const {
+    if (seq_running(ci)) return "序列正在运行，先暂停再改";
+    if (seq_paused(ci) && target <= seq_index(ci)) return "这一步已经做完或正在做，不能改；只能改后面还没开始的";
+    return "";
+}
+// 一步写成一行字（「加料 5.0 mL，1.20 mL/min」），「应用修改」单子和「原来：……」用
+static std::string step_brief(const json& s) {
+    std::string k, a, d;
+    step_lines(s, k, a, d);
+    return k + (a.empty() ? "" : " " + a) + (d.empty() ? "" : "，" + d);
+}
+// 屏上攒着的和核心里的那一份差在哪几步（只看还没开始的；idx = 正在做的那一步）
+std::vector<int> seq_changed(int ci, int idx) const {
+    std::vector<int> out;
+    const SeqView& v = sv[ci];
+    const int n = static_cast<int>(std::max(v.steps.size(), v.base.size()));
+    for (int i = idx + 1; i < n; i++) {
+        const bool was = i < static_cast<int>(v.base.size()), now = i < static_cast<int>(v.steps.size());
+        if (was != now || v.steps[i] != v.base[i]) out.push_back(i);
+    }
+    return out;
+}
 void seq_fetch(int ci) {
     const json g = ask({{"cmd", "seq.get"}, {"ch", ci + 1}});
     if (g.value("ok", false) && g["steps"].is_array()) sv[ci].steps = g["steps"];
+    sv[ci].base = sv[ci].steps; sv[ci].draft = false;      // 重新要回来了：屏上攒着的（如果有）作废，以核心的为准
     const int n = static_cast<int>(sv[ci].steps.size());
     sv[ci].sel = std::max(0, std::min(sv[ci].sel, n - 1));
 }
 // 把改好的步骤整份交给核心；核心不收（比如序列已经开始）就把它的话显示出来
 void seq_push(int ci) {
+    // 暂停着：先攒在屏上，不发（为什么见文件头）。改回了原样就不算有改动
+    if (seq_paused(ci)) {
+        SeqView& v = sv[ci];
+        v.draft = v.steps != v.base; v.msg.clear();
+        v.sel = std::max(0, std::min(v.sel, static_cast<int>(v.steps.size()) - 1));      // 删了最后一步的话，参数区退到前一步
+        refresh();
+        return;
+    }
     const json r = ask({{"cmd", "seq.load"}, {"ch", ci + 1}, {"steps", sv[ci].steps}});
     sv[ci].msg = r.value("ok", false) ? "" : core_text(r, "error", "没存进去");
     seq_fetch(ci);
@@ -112,6 +164,57 @@ void open_stepdlg(int slot, const std::string& title) {
     step_slot = slot;
     stepdlg.ui->set_text("st.title", title);
     lv_obj_remove_flag(stepdlg.scr, LV_OBJ_FLAG_HIDDEN);
+}
+
+// 「应用对序列的修改」那张单子：把屏上攒着的改动逐条列出来（最多 5 条：6 步里至少有一步是正在做的），确认了才发给核心。
+// 条数不一定，下半截（原因、按钮）跟着往上收，单子也跟着矮下去——不然只改一处时中间空着一大块
+void seqedit_fill(int ci) {
+    if (!sedlg.ui || !sedlg.scr) return;
+    Ui& u = *sedlg.ui;
+    const SeqView& v = sv[ci];
+    const int idx = seq_index(ci);
+    const std::vector<int> ch = seq_changed(ci, idx);
+    u.set_text_raw("se.sub", ui::fmt("通道 {0} · 暂停在第 {1} 步", {std::to_string(ci + 1), std::to_string(idx + 1)}));
+    for (int r = 0; r < 5; r++) {
+        const std::string id = "se.r." + std::to_string(r);
+        const bool on = r < static_cast<int>(ch.size());
+        u.show(id, on);
+        if (!on) continue;
+        const int i = ch[r];
+        const bool was = i < static_cast<int>(v.base.size()), now = i < static_cast<int>(v.steps.size());
+        const int kind = was && now ? 0 : now ? 1 : 2;          // 0 改  1 新增  2 删
+        u.set_text(id + ".tag", kind == 0 ? "改" : kind == 1 ? "新增" : "删");
+        if (lv_obj_t* t = u.box(id + ".tag")) bg(t, kind == 0 ? 0xFFF1E0 : kind == 1 ? 0xE2F6EC : 0xFDECEC, 255);
+        u.set_text_color(id + ".tag", kind == 0 ? 0xB25E00 : kind == 1 ? 0x0A8A4F : 0xD64545);
+        u.set_text_raw(id + ".no", ui::fmt("第 {0} 步", {std::to_string(i + 1)}));
+        u.set_text_raw(id + ".new", step_brief(now ? v.steps[i] : v.base[i]));
+        u.set_text_raw(id + ".old", kind == 0 ? ui::fmt("原来：{0}", {step_brief(v.base[i])}) : ui::tr(kind == 1 ? "原来没有这一步" : "这一步不做了"));
+    }
+    u.set_text_raw("se.reason", v.reason.empty() ? ui::tr("点这里写一句（可以不写）") : v.reason);
+    u.set_text_color("se.reason", v.reason.empty() ? 0xA9B4C0 : 0x1F2A35);
+    static int low_y = -1, dlg_y = 0, dlg_h = 0;
+    lv_obj_t* low = u.box("se.low"); lv_obj_t* dlg = u.box("se.dlg");
+    if (low && dlg) {
+        if (low_y < 0) { low_y = lv_obj_get_y(low); dlg_y = lv_obj_get_y(dlg); dlg_h = lv_obj_get_height(dlg); }
+        const int cut = (5 - static_cast<int>(std::min<size_t>(5, ch.size()))) * 52 * UI_SCALE;
+        lv_obj_set_y(low, low_y - cut);
+        lv_obj_set_height(dlg, dlg_h - cut);
+        lv_obj_set_y(dlg, dlg_y + cut / 2);
+    }
+}
+void seqedit_open(int ci) {
+    if (!sedlg.scr) {
+        sedlg.scr = lv_obj_create(lv_layer_top());
+        lv_obj_remove_style_all(sedlg.scr);
+        lv_obj_set_size(sedlg.scr, W, H);
+        lv_obj_add_flag(sedlg.scr, LV_OBJ_FLAG_CLICKABLE);      // 点单子外面不关：要么确认，要么取消
+        sedlg.ui = std::make_unique<Ui>();
+        sedlg.ui->on_action = [this](const std::string& a) { action(a); };
+        for (const PageDef& d : kPages) if (std::string(d.name) == "SeqEditDlg") { d.build(sedlg.scr, *sedlg.ui); lv_obj_update_layout(sedlg.scr); }
+    }
+    seqedit_fill(ci);
+    lv_obj_remove_flag(sedlg.scr, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_move_foreground(sedlg.scr);
 }
 
 // 新加一步时先给一组能直接跑的数，用户再改；不给全的那些由核心补缺省值
@@ -177,8 +280,33 @@ bool seq_action(const std::string& a) {
     SeqView& v = sv[ci];
     const bool edit = a.rfind("sq:add", 0) == 0 || a.rfind("det:", 0) == 0 || a.rfind("st:pick:", 0) == 0 || a.rfind("f:", 0) == 0 || a.rfind("sarr:", 0) == 0
                    || a.rfind("pump:", 0) == 0 || a.rfind("way:", 0) == 0 || a == "sync" || a == "seq:clear" || a == "seq:new";
-    if (edit && seq_locked(ci)) { v.msg = "已开始的序列不可增改"; refresh(); return true; }
     const int n = static_cast<int>(v.steps.size());
+    if (edit) {
+        // 这一下动的是第几步：加一步是最后面那一格；换类型弹窗里选定的是 step_slot（-1 = 加在最后）；其余都是参数区正显示的那一步
+        const int target = a == "sq:add" ? n : a.rfind("st:pick:", 0) == 0 ? (step_slot >= 0 && step_slot < n ? step_slot : n) : v.sel;
+        std::string why = seq_edit_refusal(ci, target);
+        // 清空、新建是把整条换掉，连做完的那几步也没了，暂停着不行
+        if (why.empty() && seq_paused(ci) && (a == "seq:clear" || a == "seq:new")) why = "暂停着不能清空或新建；要重来先结束序列";
+        if (!why.empty()) { v.msg = why; refresh(); return true; }
+    }
+    if (a == "seq:discard") { v.steps = v.base; v.draft = false; v.msg.clear(); v.sel = std::max(0, std::min(v.sel, static_cast<int>(v.steps.size()) - 1)); refresh(); return true; }
+    if (a == "seq:apply") { if (v.draft && seq_paused(ci)) seqedit_open(ci); return true; }
+    if (a == "se:cancel") { if (sedlg.scr) lv_obj_add_flag(sedlg.scr, LV_OBJ_FLAG_HIDDEN); return true; }
+    if (a == "se:reason") {
+        open_text_kb("修改原因（选填）", v.reason, 30, [this, ci](const std::string& t) { sv[ci].reason = t; seqedit_fill(ci); });
+        return true;
+    }
+    if (a == "se:ok") {
+        json q = {{"cmd", "seq.load"}, {"ch", ci + 1}, {"steps", v.steps}};
+        if (!v.reason.empty()) q["reason"] = v.reason;
+        const json r = ask(q);
+        if (sedlg.scr) lv_obj_add_flag(sedlg.scr, LV_OBJ_FLAG_HIDDEN);
+        // 核心不收（比如哪个数出了安全限值）：单子收起来，它的话显示在底栏；屏上攒着的不丢，改对了再点一次
+        if (!r.value("ok", false)) { v.msg = core_text(r, "error", "没存进去"); refresh(); return true; }
+        v.reason.clear(); v.msg.clear();
+        seq_fetch(ci); v.key.clear(); poll();
+        return true;
+    }
     if (a.rfind("sq:sel:", 0) == 0) { const int i = a[7] - '0'; if (i < n) v.sel = i; refresh(); return true; }
     if (a == "sq:add") { if (n < 6) open_stepdlg(-1, ui::fmt("第 {0} 步做什么？", {std::to_string(n + 1)})); return true; }
     if (a == "det:type") { if (n > 0) open_stepdlg(v.sel, ui::fmt("第 {0} 步换成什么？", {std::to_string(v.sel + 1)})); return true; }
@@ -253,6 +381,8 @@ bool seq_action(const std::string& a) {
     // 暂停 / 继续是同一个键：照现在的状态决定下哪一条
     if (a == "seq:pause") {
         const bool paused = st.is_object() && st.contains("ch") && st["ch"][ci]["seq"].value("state", "idle") == "paused";
+        // 有改动还攒在屏上就不让「继续」：继续了机器照的是核心里那一份，屏上画的却是改过的，两边对不上
+        if (paused && v.draft) { v.msg = "有改动还没生效：先「应用修改」或「放弃修改」，再继续"; refresh(); return true; }
         const json r = ask({{"cmd", paused ? "seq.resume" : "seq.pause"}, {"ch", channel}});
         v.msg = r.value("ok", false) ? "" : core_text(r, "error", paused ? "继续不了" : "暂停不了");
         poll();
@@ -313,12 +443,15 @@ void seq_build_parts(const std::string& page, Ui& u, lv_obj_t* scr) {
     }
 }
 
-void seq_fill_part(Ui& d, const json& s, int i, int state, double elapsed_s) {
+// pmode：暂停着改序列时这一步是什么情况。0 = 平常；1 = 做完了或正在做（带锁，不能改）；2 = 改过还没生效；3 = 新加的还没生效。
+// was = 改过的那一步原来是什么样（pmode 2 时写在右上角）
+void seq_fill_part(Ui& d, const json& s, int i, int state, double elapsed_s, int pmode = 0, const std::string& was = std::string()) {
     const std::string kind = s.value("kind", "wait");
     d.set_text_raw("det.title", ui::fmt("第 {0} 步 · {1}", {std::to_string(i + 1), ui::tr(kind_title(kind))}));
-    d.set_text("det.badge", state == 1 ? "进行中" : state == 2 ? "已完成" : "未开始");
+    const bool held = pmode == 1 && state == 1;          // 暂停在这一步
+    d.set_text("det.badge", pmode == 2 ? "已改 · 还没生效" : pmode == 3 ? "新增 · 还没生效" : held ? "已暂停" : state == 1 ? "进行中" : state == 2 ? "已完成" : "未开始");
     if (lv_obj_t* b = d.box("det.badge")) {
-        if (d.changed("badge", state)) bg(b, state == 1 ? 0x00559C : state == 2 ? 0x8792A0 : 0xDCE4ED, 255);
+        if (d.changed("badge", state + 10 * pmode)) bg(b, pmode >= 2 ? 0xFFF1E0 : held ? 0xE07B00 : state == 1 ? 0x00559C : state == 2 ? 0x8792A0 : 0xDCE4ED, 255);
         if (lv_obj_t* lb = d.label("det.badge")) if (lv_obj_t* tl = d.label("det.title")) {
             const int bw = label_w(lb) + 20 * UI_SCALE;
             lv_obj_set_x(b, label_w(tl) + 12 * UI_SCALE);
@@ -326,8 +459,8 @@ void seq_fill_part(Ui& d, const json& s, int i, int state, double elapsed_s) {
             lv_obj_set_x(lb, 10 * UI_SCALE);
         }
     }
-    d.set_text_color("det.badge", state == 0 ? 0x5A6675 : 0xFFFFFF);
-    d.set_text_raw("det.right", state == 1 ? ui::fmt("这一步已走 {0}", {hms(elapsed_s)}) : "");
+    d.set_text_color("det.badge", pmode >= 2 ? 0xB25E00 : state == 0 ? 0x5A6675 : 0xFFFFFF);
+    d.set_text_raw("det.right", pmode == 2 ? ui::fmt("原来：{0}", {was}) : state == 1 ? ui::fmt("这一步已走 {0}", {hms(elapsed_s)}) : "");
     const double stir = s.value("stir_rpm", -1.0);
     d.set_text("f.stir", kind == "stir" ? f0(std::max(0.0, stir)) : stir < 0 ? "不变" : f0(stir));
     std::string tip = "点上面任意一步，这里就换成那一步的参数";
@@ -381,6 +514,7 @@ void seq_fill_part(Ui& d, const json& s, int i, int state, double elapsed_s) {
         d.set_text("f.msg", m.empty() ? "请确认后继续" : m);
         tip = "走到这一步就停下来等人；在屏上点「确认继续」才往下走";
     }
+    if (pmode == 1) tip = "这一步已经做完或正在做，暂停着也不能改；后面还没开始的可以改、加、删";
     d.set_text("det.tip", tip);
 }
 
@@ -393,12 +527,16 @@ void refresh_seq(Ui& u, const json& c, int ci) {
     const std::string qs = q.value("state", "idle");
     const bool locked = qs == "running" || qs == "waiting_confirm" || qs == "paused";
     const bool paused = qs == "paused";
+    const bool busy = locked && !paused;                 // 真在跑着（或等人确认）：一处都不许改。暂停着后面的步骤许改
     const std::string key = qs + "/" + std::to_string(q.value("count", 0));
     if (key != v.key) { seq_fetch(ci); v.key = key; }
     const int n = static_cast<int>(v.steps.size());
     const bool started = locked || qs == "done";
     const int idx = qs == "done" ? n : q.value("index", 0);
     const int pct = static_cast<int>(std::min(1.0, std::max(0.0, q.value("step_progress", 0.0))) * 100 + 0.5);
+    const std::vector<int> changed = paused ? seq_changed(ci, idx) : std::vector<int>();
+    auto is_changed = [&](int i) { return std::find(changed.begin(), changed.end(), i) != changed.end(); };
+    const bool draft = paused && v.draft && !changed.empty();
 
     double total = 0;
     for (auto& s : v.steps) total += step_minutes(s);
@@ -412,13 +550,20 @@ void refresh_seq(Ui& u, const json& c, int ci) {
         u.show(id, i < n);
         if (i < 5) {
             // 连线：连到下一步；最后一步后面那段连的是「添加」，序列跑起来以后「添加」不在了，这段也收掉
-            u.show("sq.line." + std::to_string(i), i < n && (i + 1 < n || !locked));
+            u.show("sq.line." + std::to_string(i), i < n && (i + 1 < n || !busy));
             if (lv_obj_t* ln = u.box("sq.line." + std::to_string(i))) if (u.changed("line" + std::to_string(i), started && i < idx)) bg(ln, started && i < idx ? 0x00559C : 0xC9D6E5, 255);
         }
         if (i >= n) continue;
         const int stt = !started ? 0 : i < idx ? 2 : i == idx ? 1 : 0;        // 0 没到  1 正在走  2 走完
         u.show(id + ".todo", stt == 0); u.show(id + ".now", stt == 1); u.show(id + ".done", stt == 2);
-        if (stt == 1) { u.set_text(id + ".pct", std::to_string(pct) + "%"); if (P.arc[i]) lv_arc_set_value(P.arc[i], pct); }
+        if (stt == 1) {
+            u.set_text(id + ".pct", std::to_string(pct) + "%");
+            if (P.arc[i]) { lv_arc_set_value(P.arc[i], pct); if (u.changed("arc.p" + std::to_string(i), paused)) lv_obj_set_style_arc_color(P.arc[i], lv_color_hex(paused ? 0xE07B00 : 0x00559C), LV_PART_INDICATOR); }
+        }
+        // 暂停着：做完的和正在做的带一把锁（不能改）；后面改过的标「已改」，新加的标「新增」
+        u.show(id + ".lock", paused && i <= idx);
+        u.show(id + ".chg", paused && i > idx && is_changed(i));
+        if (paused && i > idx && is_changed(i)) u.set_text(id + ".chg", i >= static_cast<int>(v.base.size()) ? "新增" : "已改");
         std::string k, a, d;
         step_lines(v.steps[i], k, a, d);
         u.set_text_raw(id + ".k", k); u.set_text_raw(id + ".a", a); u.set_text_raw(id + ".d", d);
@@ -431,7 +576,7 @@ void refresh_seq(Ui& u, const json& c, int ci) {
         }
     }
     // 「添加」永远跟在最后一步后面
-    const bool can_add = n < 6 && !locked;
+    const bool can_add = n < 6 && !busy;
     u.show("sq.add", can_add);
     if (can_add) if (lv_obj_t* add = u.box("sq.add")) if (lv_obj_t* slot = u.box("sq." + std::to_string(n))) lv_obj_set_x(add, lv_obj_get_x(slot) - 8 * UI_SCALE);
 
@@ -440,19 +585,40 @@ void refresh_seq(Ui& u, const json& c, int ci) {
     for (int p = 0; p < kParts; p++) if (P.scr[p]) {
         if (p == show_part) lv_obj_remove_flag(P.scr[p], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(P.scr[p], LV_OBJ_FLAG_HIDDEN);
     }
-    if (show_part >= 0 && P.ui[show_part])
-        seq_fill_part(*P.ui[show_part], v.steps[v.sel], v.sel, !started ? 0 : v.sel < idx ? 2 : v.sel == idx ? 1 : 0, q.value("step_elapsed_s", 0.0));
+    if (show_part >= 0 && P.ui[show_part]) {
+        const bool was_there = v.sel < static_cast<int>(v.base.size());
+        const int pmode = !paused ? 0 : v.sel <= idx ? 1 : !is_changed(v.sel) ? 0 : was_there ? 2 : 3;
+        seq_fill_part(*P.ui[show_part], v.steps[v.sel], v.sel, !started ? 0 : v.sel < idx ? 2 : v.sel == idx ? 1 : 0, q.value("step_elapsed_s", 0.0),
+                      pmode, pmode == 2 ? step_brief(v.base[v.sel]) : std::string());
+    }
+
+    // 右上角：暂停着时「新建 / 从配方库」换成一句提示（这两样暂停着都做不了）
+    u.show("seq.new", !paused); u.show("seq.lib", !paused);
+    u.show("seq.edit.tip", paused);
+    if (paused) if (lv_obj_t* tp = u.box("seq.edit.tip")) {
+        static std::map<std::string, int> right;                       // 这句话靠右对齐：字数变了，左边跟着挪
+        if (!right.count(cur)) right[cur] = lv_obj_get_x(tp) + lv_obj_get_width(tp);
+        if (idx + 1 < n) u.set_text_raw("seq.edit.tip", ui::fmt("暂停中 · 第 {0} 步以后的可以改、加、删", {std::to_string(idx + 2)}));
+        else u.set_text("seq.edit.tip", n < 6 ? "暂停中 · 可以在后面接着加步骤" : "暂停中 · 后面没有步骤可改了");
+        if (lv_obj_t* lb = u.label("seq.edit.tip")) { lv_obj_update_layout(lb); const int w = lv_obj_get_width(lb) + 28 * UI_SCALE; lv_obj_set_width(tp, w); lv_obj_set_x(tp, right[cur] - w); lv_obj_set_x(lb, 14 * UI_SCALE); }
+    }
 
     // 底栏左边：一句话提示。右边几个键按状态只留该留的，从右往左靠齐
     const std::string note = q.value("note", "");
-    const std::string tip = !v.msg.empty() ? v.msg : locked ? "已开始的序列不可增改" : (qs == "faulted" || qs == "aborted") && !note.empty() ? note : "";
+    const std::string tip = !v.msg.empty() ? v.msg : draft ? ui::fmt("{0} 处改动还没生效", {std::to_string(changed.size())})
+                          : busy ? "运行中不能改；先暂停，再改后面还没开始的步骤" : (qs == "faulted" || qs == "aborted") && !note.empty() ? note : "";
     u.show("seq.chip", !tip.empty());
     lv_obj_t* chip = u.box("seq.chip"); lv_obj_t* chip2 = u.box("seq.chip2");
     if (chip && chip2) {
         if (!tip.empty()) {
+            // 有改动没生效时这一格是橙的：这是这一页上现在最要紧的一句
+            const bool warm = draft && v.msg.empty();
+            if (u.changed("chip.warm", warm)) { bg(chip, warm ? 0xFFF6E5 : 0xF3F7FC, 255); u.set_text_color("seq.chip", warm ? 0x8A5A00 : 0x4F5B67); }
             u.set_text("seq.chip", tip);
             if (lv_obj_t* lb = u.label("seq.chip")) { lv_obj_update_layout(lb); lv_obj_set_width(chip, lv_obj_get_width(lb) + 28 * UI_SCALE); lv_obj_set_x(lb, 14 * UI_SCALE); }
         }
+        u.set_text("seq.chip2", draft ? "先「应用修改」或「放弃修改」，才能「继续」" : "序列存在设备本机 · 最多 6 步");
+        if (lv_obj_t* lb2 = u.label("seq.chip2")) { lv_obj_update_layout(lb2); lv_obj_set_width(chip2, lv_obj_get_width(lb2) + 28 * UI_SCALE); lv_obj_set_x(lb2, 14 * UI_SCALE); }
         lv_obj_set_x(chip2, tip.empty() ? lv_obj_get_x(chip) : lv_obj_get_x(chip) + lv_obj_get_width(chip) + 8 * UI_SCALE);
     }
     // 同一个键两种字：跑着写「暂停」，停着写「继续」。停着的时候「确认继续」那一类的键先收起来，
@@ -478,8 +644,10 @@ void refresh_seq(Ui& u, const json& c, int ci) {
             }
         }
     }
+    // 有改动没生效时「继续」是灰的：点了也只会说一句「先应用或放弃」
+    if (lv_obj_t* b = u.box("seq.pause")) if (u.changed("seq.pause.dim", draft)) lv_obj_set_style_opa(b, draft ? 100 : 255, 0);
     struct { const char* id; bool on; } keys[] = {{"seq.stop", locked}, {"seq.start", !locked},
-                                                  {"seq.pause", locked}, {"seq.confirm", qs == "waiting_confirm"},
+                                                  {"seq.pause", locked}, {"seq.apply", draft}, {"seq.discard", draft}, {"seq.confirm", qs == "waiting_confirm"},
                                                   {"seq.clear", !locked && n > 0}};
     static int right_edge[2] = {0, 0};
     if (lv_obj_t* stop = u.box("seq.stop")) { int& r = right_edge[cur == "Seq" ? 0 : 1]; if (r == 0) r = lv_obj_get_x(stop) + lv_obj_get_width(stop); int x = r;

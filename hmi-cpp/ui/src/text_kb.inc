@@ -18,6 +18,9 @@ struct TextKb {
     std::vector<size_t> starts{0};   // 候选一页放几个不一定（词比字宽）：记着每一页是从第几个候选开始的，最后一个是当前页
     size_t shown = 0;                // 当前页上放了几个
     bool chinese = true, upper = false, symbols = false;
+    // 输账号、密码时用：latin = 只出字母数字符号，不出拼音（「中 / 英」那个键点了不换）；
+    // mask = 输进去的字不显示，只显示圆点（密码）。was_chinese 记着进来之前是中是英，下次平常用时还原
+    bool latin = false, mask = false, was_chinese = true;
     size_t max_chars = 30;
     std::function<void(const std::string&)> ok;
 } tk;
@@ -78,7 +81,9 @@ void tk_lookup() {
 
 void tk_show() {
     Ui& u = *tkb.ui;
-    u.set_text("tk.text", tk.text + "▏");
+    std::string shown = tk.text;
+    if (tk.mask) { shown.clear(); for (size_t i = 0, n = utf8_count(tk.text); i < n; i++) shown += "●"; }      // 密码：只显示有几位
+    u.set_text("tk.text", shown + "▏");
     u.set_text("tk.count", std::to_string(utf8_count(tk.text)) + " / " + std::to_string(tk.max_chars));
     u.set_text("tk.py", tk.py.size() > 8 ? "…" + tk.py.substr(tk.py.size() - 7) : tk.py);      // 拼音那一格只放得下八九个字母，长了只留尾巴
     // 候选一个挨一个从左往右排：字占一格，词按字数放宽；排到翻页键跟前放不下了就留给下一页
@@ -120,7 +125,7 @@ void tk_show() {
     if (lv_obj_t* o = u.box("tk.k.3.1")) if (u.changed("cn", tk.chinese)) bg(o, tk.chinese ? 0xD6E6F7 : 0xE3E9F1, 255);
 }
 
-void open_text_kb(const std::string& title, const std::string& initial, size_t max_chars, std::function<void(const std::string&)> ok) {
+void open_text_kb(const std::string& title, const std::string& initial, size_t max_chars, std::function<void(const std::string&)> ok, bool latin = false, bool mask = false) {
     if (!tkb.scr) {
         tkb.scr = lv_obj_create(lv_layer_top());
         lv_obj_remove_style_all(tkb.scr);
@@ -131,11 +136,19 @@ void open_text_kb(const std::string& title, const std::string& initial, size_t m
         for (const PageDef& d : kPages) if (std::string(d.name) == "TextDlg") { d.build(tkb.scr, *tkb.ui); lv_obj_update_layout(tkb.scr); }
     }
     tk.text = initial; tk.py.clear(); tk.cand.clear(); tk.starts.assign(1, 0); tk.upper = false; tk.symbols = false;
+    if (!tk.latin) tk.was_chinese = tk.chinese;
+    tk.latin = latin || mask; tk.mask = mask;
+    tk.chinese = tk.latin ? false : tk.was_chinese;
     tk.max_chars = max_chars; tk.ok = std::move(ok);
     tkb.ui->set_text("tk.title", title);
     lv_obj_remove_flag(tkb.scr, LV_OBJ_FLAG_HIDDEN);
     lv_obj_move_foreground(tkb.scr);
     tk_show();
+}
+
+// 输密码：字不显示、不出拼音、最长 32 位。空着点「确定」不算数（当成点了 ×）
+void open_password_kb(const std::string& title, std::function<void(const std::string&)> ok) {
+    open_text_kb(title, "", 32, [ok](const std::string& s) { if (!s.empty() && ok) ok(s); }, true, true);
 }
 
 void tk_put(const std::string& s) { if (utf8_count(tk.text) < tk.max_chars) tk.text += s; }
@@ -154,7 +167,7 @@ bool text_kb_action(const std::string& a) {
         const int r = a[7] - '0', i = std::atoi(a.c_str() + 9);
         if (r == 3) {
             if (i == 0) { tk.symbols = !tk.symbols; tk.py.clear(); tk_lookup(); }
-            else if (i == 1) { tk.chinese = !tk.chinese; tk.symbols = false; tk.py.clear(); tk_lookup(); }
+            else if (i == 1) { if (!tk.latin) { tk.chinese = !tk.chinese; tk.symbols = false; tk.py.clear(); tk_lookup(); } }      // 输账号密码时不换中文
             else if (i == 2) {                                           // 空格：有拼音在打就是「选第一个字」
                 if (!tk.py.empty() && !tk.cand.empty()) pick(tk.starts.back());
                 else if (tk.py.empty()) tk_put(" ");
