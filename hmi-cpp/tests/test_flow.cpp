@@ -206,6 +206,18 @@ int main(int argc, char** argv) {
     }
     CHECK(pc({{"cmd", "flow.ack"}, {"ch", 1}})["ok"] == true);
 
+    // 仿真套件：Helm 和设备在同一台机器上，走本机回环（核心看来是「本机」）。照样能接管，读状态照样算它还在
+    {
+        auto loop = [&](const json& q) { return json::parse(app.handle(q.dump(), false, "127.0.0.1")); };
+        CHECK(loop({{"cmd", "flow.begin"}, {"ch", 2}, {"name", "回环"}, {"safe_temp", 30}, {"reconnect_wait_s", 60}})["ok"] == true);
+        CHECK(loop({{"cmd", "flow.step"}, {"ch", 2}, {"step", wait10}})["ok"] == true);
+        for (int i = 0; i < 30; i++) { app.tick(); sim.advance(0.5); if (i % 4 == 0) loop({{"cmd", "state"}}); }
+        CHECK(loop({{"cmd", "state"}})["ch"][1]["flow"]["link"] == "ok");
+        CHECK(local({{"cmd", "temp.start"}, {"ch", 2}, {"target", 50}})["ok"] == false);             // 触摸屏照样锁着
+        CHECK(loop({{"cmd", "flow.end"}, {"ch", 2}, {"outcome", "stopped"}})["ok"] == true);
+        CHECK(local({{"cmd", "temp.stop"}, {"ch", 2}})["ok"] == true);
+    }
+
     // 事件日志里都记着
     {
         const json ev = local({{"cmd", "events"}, {"limit", 200}});

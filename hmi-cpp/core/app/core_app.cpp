@@ -569,8 +569,9 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
     const std::string cmd = q.value("cmd", "");
     json r;
     try {
-        // Helm 接管着工位时，那台电脑说的任何一句（读状态也算）都说明它还在
-        if (remote) {
+        // Helm 接管着工位时，那台电脑说的任何一句（读状态也算）都说明它还在。
+        // 认的是地址，不是「远程」：仿真套件里 Helm 和设备在同一台机器上，走的是本机回环，在核心看来是「本机」
+        if (!from.empty() && from != "core") {
             std::lock_guard<std::mutex> g(m_);
             const double now = station_->snapshot().t;
             for (int k = 0; k < 2; k++) {
@@ -638,7 +639,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             // 序列或自整定在跑的时候，手动的控温 / 搅拌 / 加料命令要受控
             // Helm 接管着这个工位、电脑也连着：触摸屏上不能另起炉灶（步骤在 Helm 里改），但「停」照样能按（安全优先）。
             // 电脑断了、或者已经有人在屏上按过停 / 接过手，就不拦了——不能让一台连不上的电脑把现场锁死
-            else if (!remote && from != "core" && c >= 0 && c < 2 && ch_[c].flow.on && ch_[c].flow.link == Chan::Flow::Link::Ok && ch_[c].flow.local_action.empty() &&
+            else if (!remote && from != "core" && c >= 0 && c < 2 && ch_[c].flow.on && from != ch_[c].flow.owner && ch_[c].flow.link == Chan::Flow::Link::Ok && ch_[c].flow.local_action.empty() &&
                      (cmd == "seq.load" || cmd == "seq.start" || cmd == "seq.resume" || cmd == "temp.start" || cmd == "temp.reflux" || cmd == "temp.profile" ||
                       cmd == "temp.setpoint" || cmd == "dose.start" || cmd == "tune.start"))
                 r = fail(compose("Helm 正在控制这个工位（「{0}」）：步骤在 Helm 里改；要停就点「停止」", {val(ch_[c].flow.name)}));
@@ -770,7 +771,8 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 const double safe = q.contains("safe_temp") && q["safe_temp"].is_number() ? q["safe_temp"].get<double>() : settings_.safe_temp[c];
                 const double wait = q.contains("reconnect_wait_s") && q["reconnect_wait_s"].is_number() ? q["reconnect_wait_s"].get<double>() : static_cast<double>(settings_.tcp.reconnect_wait_s);
                 const std::string name = q.contains("name") && q["name"].is_string() ? q["name"].get<std::string>() : std::string();
-                if (!remote) r = fail("流程只能由电脑上的 Helm 接管");
+                // 触摸屏（核心里直接调、不带地址）和主程序自己不接管；从网口来的（含仿真时本机回环上的 Helm）才行
+                if (from.empty() || from == "core") r = fail("流程只能由电脑上的 Helm 接管");
                 else if (name.empty()) r = fail("没给流程名（name）");
                 else if (F.on && F.owner != from && F.link == Chan::Flow::Link::Ok) r = fail("这个工位正被另一台电脑上的 Helm 接管着");
                 else if (seq_busy) r = fail("这个通道正在跑序列，先结束再交给 Helm");
@@ -824,7 +826,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             else if (cmd == "flow.ack") {
                 Chan::Flow& F = ch_[c].flow;
                 if (!F.on) r = fail("这个工位没有被 Helm 接管");
-                else if (!remote) r = fail("在 Helm 里确认");
+                else if (from.empty() || from == "core") r = fail("在 Helm 里确认");
                 else {
                     note_event(c, ev_src, ev_who, "flow.ack", {F.name});
                     station_->clear_alarm("pc:" + std::to_string(c + 1));
@@ -1311,7 +1313,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             }
             else r = fail(compose("不认识的命令：{0}", {val(cmd)}));
             // ── 记事件日志：做成了的、会改东西的命令，记一笔「谁、什么时候、做了什么」（话怎么写见 core_events.cpp）──
-            if (r.value("ok", false) && !remote && from != "core" && c >= 0 && c < 2 && ch_[c].flow.on) {
+            if (r.value("ok", false) && !remote && from != "core" && c >= 0 && c < 2 && ch_[c].flow.on && from != ch_[c].flow.owner) {
                 Chan::Flow& F = ch_[c].flow;
                 const bool stop = cmd == "seq.end" || cmd == "seq.pause" || cmd == "temp.stop" || cmd == "dose.stop";
                 const bool take = cmd == "seq.load" || cmd == "seq.start" || cmd == "seq.resume" || cmd == "temp.start" || cmd == "temp.reflux" ||
