@@ -95,7 +95,7 @@ struct AppSettings {
     std::string ui_lang = "zh";
     // 这台设备叫什么（PC 上的设备列表、hello 的应答里显示的就是它）。只能在触摸屏上改（sys.set_name）：
     // 一个车间里好几台，名字是人在机器跟前对着贴纸起的，不该让网上随便哪台 PC 改掉
-    std::string device_name = "结晶工作站";
+    std::string device_name = "合成工作站";
     static constexpr size_t kDeviceNameMax = 32;   // 最多 32 个字（按字数，不按字节）
 
     static AppSettings defaults();                                 // 现场那台的接线（COM7 / COM8 / COM3 / COM12 / COM13 / COM14 / COM11 / COM15）

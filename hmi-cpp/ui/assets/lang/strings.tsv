@@ -337,7 +337,7 @@ Tr 超过上限 180.0 ℃（实测 180.6 ℃）	Tr above the 180.0 ℃ limit (me
 地址和端口对不对，网络通不通	Check the address and port, and that the network is up						
 正在自动重试 · · ·	Retrying · · ·						
 上海霍桐实验仪器	上海霍桐实验仪器						
-结晶工作站	Crystallization station						
+合成工作站	Synthesis workstation						
 有 1 条报警还没确认	1 unacknowledged alarm						
 登录	Sign in						
 登录之后的每一步操作都记在这个账号名下	Everything you do after signing in is logged under this account						
@@ -517,6 +517,14 @@ Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)
 安全联锁	Safety interlock						
 进入第 	Entering step 						
 这一炉结束	Run finished						
+电脑断开：Helm 的流程「{0}」保持在当前状态，等 {1} 分钟重连	PC disconnected: Helm flow “{0}” is holding its current state, waiting {1} min for the PC to reconnect						
+保持当前温度和搅拌，等电脑重连	Holding the current temperature and stirring until the PC reconnects						
+电脑断开 	PC disconnected 						
+ min 没连上	 min, not reconnected						
+电脑断开 {0} 分钟没连上：设备已回到安全温度 {1} ℃	PC disconnected for {0} min: the device has gone to the safe temperature {1} ℃						
+停加料，转到安全温度，搅拌保持	Stop dosing, go to the safe temperature, keep stirring						
+中途停止，已转到安全温度	Stopped part-way; now at the safe temperature						
+收尾：转到安全温度 	Wind-down: go to safe temperature 						
 没给炉号（run）	No run given (run)						
 没给文件名（file）	No file name given (file)						
 offset 要是不小于 0 的整数	offset must be an integer ≥ 0						
@@ -541,6 +549,7 @@ IP 地址填得不对	That IP address is not valid
 不是一条合法的 json 命令	Not a valid JSON command						
 触摸屏上关了「允许远程控制」，PC 只能看	Remote control is off on the touchscreen; the PC can only watch						
 通道只能是 1 或 2	The channel must be 1 or 2						
+Helm 正在控制这个工位（「{0}」）：步骤在 Helm 里改；要停就点「停止」	Helm is controlling this station (“{0}”): change steps in Helm; tap Stop to stop						
 增益表一行都没读到：内环没有 PID 参数，出力会一直是 0。先在「PID 整定」页自整定或导入增益表	No gain table: no PID gains, so output stays 0. Auto-tune or load a table on the PID Tuning page						
 这个通道正在做 PID 自整定，先中止自整定再操作	This channel is auto-tuning — stop the auto-tune first						
 这个通道正在跑序列，先结束序列再手动操作	This channel is running a sequence; end it before operating by hand						
@@ -571,6 +580,26 @@ IP 地址填得不对	That IP address is not valid
 暂停序列	Pause the sequence						
 这个通道的序列没有暂停着	This channel's sequence is not paused						
 继续序列	Resume the sequence						
+要结束的那一步已经过去了	The step to end has already passed						
+这个通道的序列没在跑，没有可以结束的步	This channel's sequence is not running; there is no step to end						
+提前结束第 	Ended early: step 						
+流程只能由电脑上的 Helm 接管	Only Helm on a PC can take over with a flow						
+没给流程名（name）	No flow name given (name)						
+这个工位正被另一台电脑上的 Helm 接管着	This station is controlled by Helm on another PC						
+这个通道正在跑序列，先结束再交给 Helm	This channel is running a sequence; end it before handing over to Helm						
+安全温度 {0} ℃ 不在这个工位的限值 {1} … {2} ℃ 之内	Safe temperature {0} ℃ is outside this station's limits {1} … {2} ℃						
+电脑断开后等重连要在 10 秒到 60 分钟之间	The reconnect wait must be between 10 s and 60 min						
+这个工位没有被这台电脑上的 Helm 接管（先 flow.begin）	This station is not controlled by Helm on this PC (flow.begin first)						
+电脑断开太久，设备已经自己收尾了；先 flow.ack 再重新开始	The PC was gone too long and the device wound down on its own; flow.ack before starting again						
+触摸屏上有人停过或接过手；先 flow.ack 再重新开始	Someone stopped or took over on the touchscreen; flow.ack before starting again						
+上一步还没做完（要提前结束用 seq.finish_step）	The previous step is not finished (use seq.finish_step to end it early)						
+步骤不对	Invalid step						
+这一步开始不了	This step cannot start						
+这个工位没有被 Helm 接管	This station is not controlled by Helm						
+这个工位是另一台电脑上的 Helm 接管的	This station is controlled by Helm on another PC						
+outcome 只能是 done 或 stopped	outcome must be done or stopped						
+还有一步在跑：等它做完，或者先 seq.finish_step	A step is still running: wait for it, or seq.finish_step first						
+在 Helm 里确认	Confirm in Helm						
 没有这个配方	No such recipe						
 存不了：名字是空的，或者步骤不对	Cannot save: the name is empty or a step is wrong						
 alarm_id 要是整数	alarm_id must be an integer						
@@ -683,6 +712,7 @@ Tr 低于下限 {0} ℃（实测 {1} ℃）	Tr below the {0} ℃ limit (measured
 已经做完的步骤和正在做的这一步不能删	Finished steps and the current step cannot be removed						
 已经做完的步骤和正在做的这一步不能改，只能改后面还没开始的	Finished steps and the current step cannot be changed. Only later steps can						
 操作人结束了序列	Ended by the operator						
+这一步提前结束了，温度保持中	This step ended early; holding temperature						
 等待操作人确认	Waiting for the operator to acknowledge						
 已暂停，控温和加料都停了；点「继续」接着做这一步	Paused — control and dosing stopped; tap Resume to carry on with this step						
 控温被停止，序列中断在第 	Control was stopped; the sequence broke off at step 						
@@ -1200,8 +1230,15 @@ PID 自整定	PID Auto-tune
 未登录	Guest						
 设备未连接	No device						
 冷却水已关	Water off						
+电脑断开 · {0}	PC disconnected · {0}						
+已回安全温度	At safe temperature						
+Helm 控制中	Controlled by Helm						
+Helm 控制	Helm control						
 程序控制	Program						
 手动控制	Manual						
+电脑断开：{0} 后回到安全温度 {1} ℃	PC disconnected: going to the safe temperature {1} ℃ in {0}						
+电脑没连上，已回到安全温度 {0} ℃	PC did not reconnect; now at the safe temperature {0} ℃						
+等电脑下一步	Waiting for the PC's next step						
 无序列	No sequence						
 本步已走	Step elapsed						
 　·　夹套目标 {0} ℃　·　出力 {1} %（{2}）	　·　jacket target {0} ℃　·　output {1} % ({2})						
@@ -1219,6 +1256,7 @@ PID 自整定	PID Auto-tune
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 结晶工作站	Crystallization station						
 # 序列已经开始，不能增改	The sequence has started and cannot be edited						
 # 安全联锁：冷水机通讯中断，已停止制冷	Interlock: chiller comms lost, cooling stopped						
 # 搜索无线网络							

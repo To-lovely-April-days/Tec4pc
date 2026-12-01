@@ -64,10 +64,10 @@ int main(int argc, char** argv) {
         // PC 先自报家门：事件里 who 记它报的名字
         const json hello = pc({{"cmd", "hello"}, {"name", "Helm-01"}, {"id", 1}});
         // ── 4. 设备名称 ──
-        CHECK(hello["ok"] == true && hello["name"] == "结晶工作站" && hello["id"] == 1);
+        CHECK(hello["ok"] == true && hello["name"] == "合成工作站" && hello["id"] == 1);
         bool has_feat = false; for (auto& f : hello["features"]) has_feat |= f == "runs.read";
         CHECK(has_feat);
-        CHECK(local({{"cmd", "sys.info"}})["name"] == "结晶工作站");
+        CHECK(local({{"cmd", "sys.info"}})["name"] == "合成工作站");
         CHECK(pc({{"cmd", "sys.set_name"}, {"name", "黑客改的"}})["ok"] == false);                 // PC 改不了
         CHECK(local({{"cmd", "sys.set_name"}, {"name", "   "}})["ok"] == false);                   // 全是空白
         CHECK(local({{"cmd", "sys.set_name"}, {"name", "\u3000"}})["ok"] == false);               // 全角空格也算空白
