@@ -70,13 +70,14 @@ bool SequenceRunner::load(const std::vector<Step>& steps) {
     return true;
 }
 
-bool SequenceRunner::start(double t, bool temp_on) {
+bool SequenceRunner::start(double t, bool temp_on, std::optional<Step> carried) {
     // 暂停着也不许「从头再来」：那会把前面几步重做一遍——加料步就是再加一遍料
     if (steps_.empty() || seq_holds_channel(st_.state)) return false;
     st_ = SeqStatus();
     st_.count = static_cast<int>(steps_.size());
     st_.state = SeqState::Running;
     temp_expected_ = temp_on;        // 新的一炉，前面那些账一概不带过来；只有「控温本来就在跑」这一件要接着认
+    carried_ = temp_on ? carried : std::nullopt;
     t_start_ = t;
     enter(t);
     return true;
@@ -209,6 +210,13 @@ void SequenceRunner::hold_last_temp() {
             temp_expected_ = true;
             return;
         }
+    }
+    // 这份序列里没有更早的温度步（Helm 一次只给一步）：接回开始那一刻就在跑的控温
+    if (carried_) {
+        const Step& s = *carried_;
+        if (s.kind == StepKind::Reflux) ops_.start_reflux(s.reflux_delta_k);
+        else ops_.start_temp(s.kind == StepKind::Jacket ? ControlMode::Jacket : ControlMode::Reactor, Target{s.target.value});
+        temp_expected_ = true;
     }
 }
 

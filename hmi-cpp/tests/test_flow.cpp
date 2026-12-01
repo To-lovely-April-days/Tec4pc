@@ -112,6 +112,18 @@ int main(int argc, char** argv) {
         run(30, true);
         c = ch1();
         CHECK(c["seq"]["state"] == "running" && c["running"] == true);
+        // Helm 上按暂停 / 接着跑（2026-12-02 加的）：等待步本身不下控温，暂停那一下停了上一步留下的控温；
+        // 接着跑要把它接回来（序列里只有这一步，找不到更早的温度步），不能报「控温被停止」
+        CHECK(pc({{"cmd", "seq.pause"}, {"ch", 1}})["ok"] == true);
+        run(5, true);
+        c = ch1();
+        CHECK(c["seq"]["state"] == "paused" && c["running"] == false);
+        CHECK(pc({{"cmd", "seq.resume"}, {"ch", 1}})["ok"] == true);
+        run(5, true);
+        c = ch1();
+        CHECK(c["seq"]["state"] == "running" && c["running"] == true && c["mode"] == "reactor");
+        CHECK(std::fabs(c["sp"].get<double>() - tr_now) < 1.0);                                                // 接回的是原来那个目标
+        CHECK(c["flow"]["local"].is_null());                                                                      // Helm 自己按的，不算触摸屏接手
         run(35, true);
         CHECK(ch1()["seq"]["state"] == "done");                                                                   // 1 min 做完
         CHECK(ch1()["running"] == true);                                                                          // 还在保持

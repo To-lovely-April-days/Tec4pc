@@ -799,9 +799,19 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 else if (!ch_[c].seq->load(one)) r = fail("序列改不了");
                 else {
                     // 上一步做完以后控温是保持着的：这一步要是等待 / 加料，靠的就是它，要从第一拍起就盯着它别被停了
-                    const bool hold = station_->snapshot().ch[c].running;
+                    const ChannelSnapshot cs = station_->snapshot().ch[c];
+                    const bool hold = cs.running;
+                    // 记下这会儿在跑的控温：这一步中间被暂停的话，继续时靠它接回来（结晶曲线就停在当时的温度上）
+                    std::optional<Step> carried;
+                    if (hold) {
+                        Step k;
+                        if (cs.mode == ControlMode::Reflux) { k.kind = StepKind::Reflux; k.reflux_delta_k = cs.setpoint; }
+                        else if (cs.mode == ControlMode::Jacket) { k.kind = StepKind::Jacket; k.target.value = cs.setpoint; }
+                        else { k.kind = StepKind::Reactor; k.target.value = cs.mode == ControlMode::Crystal ? cs.setpoint_now : cs.setpoint; }
+                        carried = k;
+                    }
                     begin_run(c, F.name, t);           // 平时这一炉一直开着，这句什么都不做；中间控温停过、收了尾的话接着开一炉
-                    if (!ch_[c].seq->start(t, hold)) r = fail("这一步开始不了");
+                    if (!ch_[c].seq->start(t, hold, carried)) r = fail("这一步开始不了");
                     else {
                         F.label = q.contains("label") && q["label"].is_string() ? q["label"].get<std::string>() : step_line(one[0]);
                         note_event(c, ev_src, ev_who, "flow.step", {F.label, step_line(one[0])});

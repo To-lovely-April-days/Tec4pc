@@ -15,6 +15,7 @@
 #pragma once
 #include "../station/channel_controller.hpp"
 #include <string>
+#include <optional>
 #include <vector>
 
 namespace tec {
@@ -91,7 +92,9 @@ public:
     // temp_on：开始时这个通道的控温已经在跑着（上一段留下的「保持」）。Helm 一步一步下发流程时用：
     // 第二步往后一开始，釜就该在上一步的温度上控着——这一步是等待 / 加料的话，靠的就是它，
     // 所以从第一拍起就要盯着「控温是不是被停了」（不带这个，等待步里控温被联锁停了序列也看不出来）
-    bool start(double t, bool temp_on = false);
+    // carried：Helm 一次只给一步时，开始那一刻已经在跑的控温（上一步留下的），按一个温度步记着。
+    // 这一步是等待 / 加料、中间被暂停过的话，继续时要靠它把控温接回来（序列里没有更早的温度步可找）
+    bool start(double t, bool temp_on = false, std::optional<Step> carried = std::nullopt);
     void end(double t);                            // 操作人点「结束序列」：停控温、停加料
     // 「提前结束这一步」（Helm 的条件成立了，比如浊度到了）：这一步不再往下做，釜停在当时的温度上保持，
     // 接着做下一步；已经是最后一步就算做完（温度保持中）。跑着、等确认时才收，别的状态返回 false
@@ -126,6 +129,7 @@ private:
     // 等待 / 加料 / 搅拌这些步本身不下控温，但前一步的控温还在跑着——它要是停了（安全联锁、通信断），
     // 序列不能装作没事往下走，更不能往一个没控温的釜里泵料
     bool temp_expected_ = false;
+    std::optional<Step> carried_;                  // 见 start()
     // 加料步跨暂停的账：dosed_ml_ 是这一步已经加进去的总量，dose_asked_ml_ 是最近一次下给泵的量。
     // 泵自己的进度每下一次命令就从 0 重来，所以剩多少必须由这边记
     double dosed_ml_ = 0, dose_asked_ml_ = 0;
