@@ -105,9 +105,16 @@ int main(int argc, char** argv) {
     r = pc({{"cmd", "user.add"}, {"auth", admin_auth}, {"id", "zhangwei"}, {"name", "张伟"}, {"role", "operator"}, {"password", "zw-first"}});
     CHECK(r["ok"] == true);
     CHECK(last_event()["kind"] == "user.add" && last_event()["source"] == "pc" && last_event()["who"] == "实验室电脑 / 管理员");
+    // PC 每条请求都带数字的请求编号 id：账号名放在 user 里，不能被它顶掉
+    r = pc({{"cmd", "user.add"}, {"auth", admin_auth}, {"id", 41}, {"user", "zhanghui"}, {"name", "张辉"}, {"role", "admin"}, {"password", "zh-first"}});
+    CHECK(r["ok"] == true);
+    CHECK(pc({{"cmd", "user.set"}, {"auth", admin_auth}, {"id", 42}, {"user", "zhanghui"}, {"name", "张辉辉"}})["ok"] == true);
+    CHECK(pc({{"cmd", "user.reset"}, {"auth", admin_auth}, {"id", 43}, {"user", "zhanghui"}, {"password", "zh-reset"}})["ok"] == true);
+    CHECK(pc({{"cmd", "user.add"}, {"auth", admin_auth}, {"id", 44}, {"name", "没账号名"}, {"password", "x-first"}})["error_t"] == "账号名要 1 到 20 个字符");
+    CHECK(pc({{"cmd", "user.set"}, {"auth", admin_auth}, {"user", "zhanghui"}, {"disabled", true}})["ok"] == true);
     CHECK(pc({{"cmd", "user.add"}, {"auth", admin_auth}, {"id", "lina"}, {"name", "李娜"}, {"role", "viewer"}, {"password", "ln-first"}, {"must_change", false}})["ok"] == true);
     r = pc({{"cmd", "user.list"}, {"auth", admin_auth}});
-    CHECK(r["ok"] == true && r["users"].size() == 3 && r.dump().find("hash") == std::string::npos && r.dump().find("salt") == std::string::npos);
+    CHECK(r["ok"] == true && r["users"].size() == 4 && r.dump().find("hash") == std::string::npos && r.dump().find("salt") == std::string::npos);
     // 操作员拿自己的账号管不了账号
     CHECK(pc({{"cmd", "user.list"}, {"auth", {{"id", "zhangwei"}, {"password", "zw-first"}}}})["error_t"] == "这一项要管理员账号才能改");
     // 关了「允许远程控制」，PC 照样能管账号（它管的不是这台设备在干什么）

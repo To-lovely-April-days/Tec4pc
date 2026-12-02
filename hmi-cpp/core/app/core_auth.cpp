@@ -5,8 +5,9 @@
 //     auth.passwd old new         改自己的密码（登录着的那个人）
 //     auth.status                 只读：要不要登录、现在登录着谁（state 里也带着同一项）
 //   PC 工作站管账号用的（每一条都带 "auth":{"id":"…","password":"…"}，必须是一个没停用的管理员）：
-//     user.list      user.add id name role password [must_change]
-//     user.set id [name] [role] [disabled]      user.reset id password（重置密码，下次登录必须改）
+//     user.list      user.add user name role password [must_change]
+//     user.set user [name] [role] [disabled]      user.reset user password（重置密码，下次登录必须改）
+//     （user = 账号名；老写法放在 id 里也还认，但 id 是请求编号，PC 别这么发）
 //
 // 为什么 user.* 每条自己带账号密码，而不是「PC 先登录、之后一直算数」：核心认 PC 只认得到地址，
 // 连接断了它不知道——登录状态挂在地址上，换一台同地址的机器接上来就白捡一个管理员。每条自己带，就没有这回事。
@@ -148,7 +149,9 @@ json CoreApp::handle_auth(const std::string& cmd, const json& q, bool remote, co
         for (const User& u : users_->list()) r["users"].push_back(user_json(u));
         return r;
     }
-    const std::string id = str(q, "id");
+    // 账号名放在 "user"。以前放在 "id"，可 "id" 同时是「请求编号」（应答原样带回）：PC 每条请求都带一个数字 id，
+    // 把账号名顶掉了，user.add 回「账号名要 1 到 20 个字符」。老写法（"id" 是字符串）还认，给老版本的 PC 用
+    const std::string id = q.contains("user") ? str(q, "user") : str(q, "id");
     if (cmd == "user.add") {
         User u; u.id = id; u.name = str(q, "name"); u.role = q.contains("role") ? str(q, "role") : "operator";
         u.must_change = q.value("must_change", true); u.created_by = adm->id; u.created_wall = now;
