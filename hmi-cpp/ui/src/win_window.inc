@@ -156,7 +156,9 @@ static bool open(int want_zoom, bool fullscreen, bool frame) {
     if (fullscreen) {
         zoom = want_zoom > 0 ? want_zoom : std::max(100, std::min(sw * 100 / W, sh * 100 / H));
         ox = std::max(0, (sw - W * zoom / 100) / 2); oy = std::max(0, (sh - H * zoom / 100) / 2);
-        hwnd = CreateWindowExW(0, wc.lpszClassName, title, WS_POPUP, 0, 0, sw, sh, nullptr, nullptr, wc.hInstance, nullptr);
+        // 全屏要压在任务栏上面（WS_EX_TOPMOST）。不加的话，开机自启动那一下界面不是「正在用的那个窗口」
+        //（是任务计划在后台把它拉起来的），Windows 就不替它把任务栏收起来，屏幕底下还露着一条（现场 2026-12-02）
+        hwnd = CreateWindowExW(WS_EX_TOPMOST, wc.lpszClassName, title, WS_POPUP, 0, 0, sw, sh, nullptr, nullptr, wc.hInstance, nullptr);
     } else {
         zoom = want_zoom > 0 ? want_zoom : 100;
         // 缺省不要系统的标题栏和边框（用户 2026-11-24：自带的窗口不要显示），只有界面本身，摆在屏幕中间；
@@ -171,6 +173,7 @@ static bool open(int want_zoom, bool fullscreen, bool frame) {
     }
     if (!hwnd) return false;
     ShowWindow(hwnd, SW_SHOW);
+    if (fullscreen) SetForegroundWindow(hwnd);      // 顺手要一下焦点：要得到最好，要不到也不要紧，上面那个「最上层」已经够盖住任务栏
     return true;
 }
 

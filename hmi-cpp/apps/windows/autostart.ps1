@@ -82,8 +82,16 @@ New-Item -ItemType Directory -Force -Path $data | Out-Null
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
             -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
 
-# 控制核心：最高权限（不弹 UAC）
-$a = New-ScheduledTaskAction -Execute $core -Argument "--data `"$data`"" -WorkingDirectory $dir
+# 控制核心：最高权限（不弹 UAC）。
+# 它是个命令行程序，直接起会在屏幕上留一个黑框。所以让系统自带的 conhost 用「不开窗口」的方式带它起来
+# （conhost --headless，Windows 10 1809 以后都有）；核心自己重启时新的那一个接着用这个看不见的控制台。
+# 找不到 conhost 的老系统就照原来那样直接起（会有黑框，但能用）
+$conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'
+if (Test-Path -LiteralPath $conhost) {
+    $a = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$core`" --data `"$data`"" -WorkingDirectory $dir
+} else {
+    $a = New-ScheduledTaskAction -Execute $core -Argument "--data `"$data`"" -WorkingDirectory $dir
+}
 $t = New-ScheduledTaskTrigger -AtLogOn -User $user
 $p = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 Register-ScheduledTask -TaskPath $tpath -TaskName 'tec_core' -Action $a -Trigger $t -Principal $p -Settings $settings -Force | Out-Null

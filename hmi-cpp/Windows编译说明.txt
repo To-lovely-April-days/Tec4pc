@@ -175,6 +175,8 @@ tec_core.exe，没有界面程序。没放 Mbed TLS 的话 CMake 直接报错停
     gain-table.csv
     assets\
   屏幕比 1280×720 大才需要再带上 tec_hmi_2x.exe（tec_hmi.exe 会自己改用它）。
+  要开机自启动再带上 install-autostart.bat、uninstall-autostart.bat、autostart.ps1 三个（见第九节）。
+  build\Release 里其余的（test_*.exe、*.lib、*.pdb、*.exp）都不用拷。
   **不要**放 tec_hmi_core.dll——那是给 PC 用的。
 
 【PC 工作站】（Tec.App.exe 旁边新建一个 hmi 文件夹）
@@ -223,6 +225,9 @@ tec_core.exe，没有界面程序。没放 Mbed TLS 的话 CMake 直接报错停
   控制核心那个勾了「使用最高权限运行」，所以开机不弹「是否允许更改」。
 - 任务里记的是程序现在所在的文件夹：程序挪了地方要重新双击装一遍。
   重装时数据目录还是原来那个。
+- 自启动起来的控制核心没有黑框（是让系统的 conhost 不开窗口带起来的），在任务管理器里能看到 tec_core.exe。
+  要看它打印的东西：先在界面上退出控制核心（或在任务管理器里结束它），再手动双击 tec_core.exe。
+- 界面全屏时压在任务栏上面。脚本是 2026-12-02 改成这样的：以前装过的要重新双击装一遍才生效。
 - 只管开机起来，不管中途崩了再拉起来。
 - 这三个文件还没有在 Windows 上实际跑过（和这份说明里别的部分一样，是在 Mac 上写的）。
   第一次用请装完重启一次看看；有报错把原文留下来。
