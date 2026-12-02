@@ -396,6 +396,50 @@ bool seq_action(const std::string& a) {
 // 按页面分开记：通道 1 和通道 2 是两张设计稿，出的图不是同一个文件
 std::map<std::string, std::string> pause_icon_src;
 
+// 一组圆点单选按实际的字长重新排一遍，排不下就把这一栏放宽、后面几栏整体往右让。
+// 为什么要这个：设计稿里这一行是「一栏挨一栏」排的，翻成绝对坐标以后每一栏多宽就钉死了。
+// 中文「泵 2」换成英文「Pump 2」长出一截，栏不跟着宽，字就伸到隔壁「加入方式」那一栏的圆点上
+// （2026-12-02 现场英文界面）。ui_kit 里按钮跟着字长的那套只会在一栏之内推，栏本身它不动。
+// 选项之间留多宽照设计稿（22 px）；字离圆点多远读的是设计稿里那个位置，不另外定数。
+// 照设计稿的位置本来就摆得下的（中文，还有字短的外文）一个像素都不动：先量，摆不下才重排
+static void radio_reflow(Ui& u, const std::string& group, int n) {
+    const int gap = 22 * UI_SCALE;
+    std::vector<lv_obj_t*> box, lab;
+    for (int i = 0; i < n; i++) {
+        const std::string id = "rg." + group + "." + std::to_string(i);
+        lv_obj_t* b = u.box(id); lv_obj_t* l = u.label(id);
+        if (!b || !l) return;
+        box.push_back(b); lab.push_back(l);
+    }
+    lv_obj_t* row = lv_obj_get_parent(box[0]);
+    if (!row) return;
+    bool fits = true;
+    for (int i = 0; i < n && fits; i++) {
+        const int right = lv_obj_get_style_x(box[i], 0) + lv_obj_get_style_x(lab[i], 0) + label_w(lab[i]);
+        // 前面几个：字不能挨到下一个选项的圆点（留出设计稿里那个空当的一小半）；最后一个：字不能出这一栏
+        fits = i + 1 < n ? right + gap / 3 <= lv_obj_get_style_x(box[i + 1], 0) : right <= lv_obj_get_style_width(row, 0);
+    }
+    if (fits) return;
+    int x = 0;
+    for (int i = 0; i < n; i++) {
+        const int w = lv_obj_get_style_x(lab[i], 0) + label_w(lab[i]) + 2 * UI_SCALE;
+        lv_obj_set_x(box[i], x); lv_obj_set_width(box[i], w);
+        x += w + gap;
+    }
+    lv_obj_t* col = row ? lv_obj_get_parent(row) : nullptr;
+    lv_obj_t* line = col ? lv_obj_get_parent(col) : nullptr;
+    if (!line) return;
+    const int grow = (x - gap) - lv_obj_get_style_width(row, 0);
+    if (grow <= 0) return;
+    const int cx = lv_obj_get_style_x(col, 0);
+    lv_obj_set_width(row, lv_obj_get_style_width(row, 0) + grow);
+    lv_obj_set_width(col, lv_obj_get_style_width(col, 0) + grow);
+    for (uint32_t i = 0; i < lv_obj_get_child_count(line); i++) {
+        lv_obj_t* c = lv_obj_get_child(line, i);
+        if (c != col && lv_obj_get_style_x(c, 0) > cx) lv_obj_set_x(c, lv_obj_get_style_x(c, 0) + grow);
+    }
+}
+
 void seq_build_parts(const std::string& page, Ui& u, lv_obj_t* scr) {
     SeqParts& P = seq_parts[page];
     if (P.built) return;
@@ -410,7 +454,12 @@ void seq_build_parts(const std::string& page, Ui& u, lv_obj_t* scr) {
         lv_obj_add_flag(P.scr[p], LV_OBJ_FLAG_HIDDEN);
         P.ui[p] = std::make_unique<Ui>();
         P.ui[p]->on_action = [this](const std::string& a) { action(a); };
-        for (const PageDef& d : kPages) if (std::string(d.name) == names[p]) { d.build(P.scr[p], *P.ui[p]); lv_obj_update_layout(P.scr[p]); }
+        for (const PageDef& d : kPages) if (std::string(d.name) == names[p]) {
+            d.build(P.scr[p], *P.ui[p]);
+            // 加料那两块：泵和加入方式两组单选按字长排好，再量别的（下面同步开关那段要用排好以后的位置）
+            radio_reflow(*P.ui[p], "pump", 2); radio_reflow(*P.ui[p], "way", 3);
+            lv_obj_update_layout(P.scr[p]);
+        }
         if (lv_obj_t* sw = P.ui[p]->box("sw.sync")) if (lv_obj_t* par = lv_obj_get_parent(sw)) if (lv_obj_get_child_count(par) > 0) {
             const int sx = label_w(lv_obj_get_child(par, 0)) + 10 * UI_SCALE;
             if (sx > lv_obj_get_x(sw)) {

@@ -451,17 +451,17 @@ Tj 通道 2	Tj channel 2
 进行中	In progress						
 已走 00:41:00	00:41:00 done						
 速率	Rate						
-不变	Unchanged						
+不变	Keep						
 点上面任意一步，这里就换成那一步的参数	Tap any step above and its parameters appear here						
 换类型	Change type						
 删除这一步	Delete this step						
 夹套比釜内高	Jacket above reactor						
 等待时长	Wait time						
 加料泵	Dosing pump						
-泵 1	Pump 1						
-泵 2	Pump 2						
+泵 1	P1						
+泵 2	P2						
 加入方式	How to add						
-一次加入	All at once						
+一次加入	At once						
 pH 反馈	pH hold						
 料液	Feed liquid						
 未填	Not set						
