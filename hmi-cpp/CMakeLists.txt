@@ -101,6 +101,13 @@ if(WIN32 AND MSVC)
   set_target_properties(tec_core PROPERTIES
     LINK_FLAGS "/MANIFESTUAC:\"level='requireAdministrator' uiAccess='false'\"")
 endif()
+# 开机自启动的脚本拷到程序旁边：它们按「自己在哪个文件夹」找 tec_core.exe / tec_hmi.exe，
+# 所以必须和程序放在一起，双击 install-autostart.bat 就装好（见 apps/windows/autostart.ps1 开头的说明）
+if(WIN32)
+  foreach(f install-autostart.bat uninstall-autostart.bat autostart.ps1)
+    add_custom_command(TARGET tec_core POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/apps/windows/${f} $<TARGET_FILE_DIR:tec_core>/${f})
+  endforeach()
+endif()
 
 # 界面程序。LVGL 整个源码目录编成一个库（用到哪些部件由 ui/lv_conf.h 定）；
 # 页面代码 ui/gen/pages_1.inc 是从设计稿生成好的、和图片字体一起在仓库里，这里不用再生成。
@@ -182,6 +189,9 @@ endif()
 
 install(TARGETS tec_core RUNTIME DESTINATION .)
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv DESTINATION . RENAME gain-table.csv)
+if(WIN32)
+  install(FILES apps/windows/install-autostart.bat apps/windows/uninstall-autostart.bat apps/windows/autostart.ps1 DESTINATION .)
+endif()
 
 enable_testing()
 add_executable(golden_outer tests/golden_outer.cpp)
