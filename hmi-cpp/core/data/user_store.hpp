@@ -48,6 +48,9 @@ public:
     std::string set_password(const std::string& id, const std::string& password, bool must_change);
     std::string update(const std::string& id, const std::string* name, const std::string* role, const bool* disabled);
     static std::string password_problem(const std::string& password);       // 密码合不合规矩；合规是空串
+    // 只验密码，什么都不改（不记输错、不看锁没锁）：PC 管账号时用，输错按 PC 的地址记，不算在账号头上。
+    // u = 拿锁时抄出来的那一份（没有这个账号给 nullptr，也照算一遍）。不碰本子，能在核心大锁外面调
+    static bool matches(const User* u, const std::string& password);
     static bool role_ok(const std::string& role) { return role == "admin" || role == "operator" || role == "viewer"; }
 
 private:

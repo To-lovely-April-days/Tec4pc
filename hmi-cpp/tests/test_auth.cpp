@@ -151,6 +151,27 @@ int main(int argc, char** argv) {
     CHECK(r["ok"] == true && r["auth"]["user"]["must_change"] == true);
     // 最后一个管理员停不掉
     CHECK(pc({{"cmd", "user.set"}, {"auth", admin_auth}, {"id", "admin"}, {"disabled", true}})["ok"] == false);
+    // PC 输错管理员密码：按这台电脑的地址记，锁的是这台电脑，不是管理员账号（不然局域网里谁都能把触摸屏上的管理员锁住）
+    {
+        auto pc2 = [&](const json& q) { return json::parse(app.handle(q.dump(), true, "10.0.0.66")); };
+        const json bad_admin = {{"id", "admin"}, {"password", "guess!!"}};
+        for (int i = 0; i < 4; i++) CHECK(pc2({{"cmd", "user.list"}, {"auth", bad_admin}})["error_t"] == "管理员的账号或密码不对");
+        CHECK(last_event()["kind"] == "auth.fail" && last_event()["source"] == "pc" && last_event()["text"].get<std::string>().find("admin") != std::string::npos);
+        CHECK(pc2({{"cmd", "user.list"}, {"auth", bad_admin}})["error_t"] == "这台电脑连着输错管理员密码太多次，{0} 分钟后再试");
+        CHECK(pc2({{"cmd", "user.list"}, {"auth", admin_auth}})["error_t"] == "这台电脑连着输错管理员密码太多次，{0} 分钟后再试");     // 锁着：对的也不行
+        CHECK(pc({{"cmd", "user.list"}, {"auth", admin_auth}})["ok"] == true);                     // 别的电脑不受影响
+        CHECK(local({{"cmd", "auth.login"}, {"id", "admin"}, {"password", "Admin#2026"}})["ok"] == true);      // 触摸屏上管理员照样登得上
+        // 输对一次，这台电脑前面输错的清零
+        for (int i = 0; i < 4; i++) pc({{"cmd", "user.list"}, {"auth", bad_admin}});
+        CHECK(pc({{"cmd", "user.list"}, {"auth", admin_auth}})["ok"] == true);
+        CHECK(pc({{"cmd", "user.list"}, {"auth", bad_admin}})["error_t"] == "管理员的账号或密码不对");
+        CHECK(pc({{"cmd", "user.list"}, {"auth", admin_auth}})["ok"] == true);
+        // 停用了的管理员：和密码不对一样回答
+        CHECK(pc({{"cmd", "user.add"}, {"auth", admin_auth}, {"id", "boss2"}, {"name", "副管理员"}, {"role", "admin"}, {"password", "boss2-pw"}, {"must_change", false}})["ok"] == true);
+        CHECK(pc({{"cmd", "user.set"}, {"auth", admin_auth}, {"id", "boss2"}, {"disabled", true}})["ok"] == true);
+        CHECK(pc({{"cmd", "user.list"}, {"auth", {{"id", "boss2"}, {"password", "boss2-pw"}}}})["error_t"] == "管理员的账号或密码不对");
+    }
+
     // 连着输错五次：锁
     CHECK(local({{"cmd", "auth.logout"}})["ok"] == true);
     for (int i = 0; i < 4; i++) local({{"cmd", "auth.login"}, {"id", "zhangwei"}, {"password", "nope!!"}});

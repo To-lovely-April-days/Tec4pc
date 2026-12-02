@@ -118,6 +118,11 @@ LoginResult UserStore::check(const std::string& id, const std::string& password,
     return LoginResult::Wrong;
 }
 
+bool UserStore::matches(const User* u, const std::string& password) {
+    if (!u) { stretch("0000000000000000", password, kIters); return false; }
+    return same(stretch(u->salt, password, u->iters), u->hash);
+}
+
 void UserStore::note_login(const std::string& id, double wall) { if (User* u = get(id)) { u->last_login_wall = wall; save(); } }
 
 std::string UserStore::password_problem(const std::string& password) {

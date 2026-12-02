@@ -156,7 +156,13 @@ private:
     static std::string num_text(double v);             // 一位小数
     std::string who_of(bool remote, const std::string& from) const;     // 要拿着 m_ 调
     // ── 账号（auth.* 是触摸屏登录用的，user.* 是 PC 工作站管账号用的；都在 core_auth.cpp）──
-    nlohmann::json handle_auth(const std::string& cmd, const nlohmann::json& q, bool remote, const std::string& from);
+    // PC 管账号那几条带的管理员账号密码：在核心大锁外面先验好（两万遍哈希，拿着锁算会挡住节拍线程）。
+    // 输错按 PC 的地址记：连着错 5 次锁这台电脑 5 分钟——不算在管理员账号头上，不然局域网里谁都能把触摸屏上的管理员锁住
+    struct AdminCheck { bool ok = false; Text why; User admin; std::string tried; };
+    AdminCheck pc_admin_check(const nlohmann::json& q, const std::string& from);      // 不拿 m_ 调（里面自己拿）
+    struct PcFails { int n = 0; double until = 0; };
+    std::map<std::string, PcFails> pc_fails_;          // PC 地址 → 管账号时连着输错几次、锁到什么时候（m_ 护着）
+    nlohmann::json handle_auth(const std::string& cmd, const nlohmann::json& q, bool remote, const std::string& from, const AdminCheck* pre = nullptr);
     // 这条命令现在让不让下（要登录、角色够不够）；让下是空的 Text
     Text login_refusal(const std::string& cmd, const nlohmann::json& q, bool remote, const std::string& from) const;     // 要拿着 m_ 调
     nlohmann::json auth_json() const;                  // state 里的 auth 那一项

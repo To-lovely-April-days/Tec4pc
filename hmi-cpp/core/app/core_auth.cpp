@@ -16,6 +16,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 
 namespace tec {
 using nlohmann::json;
@@ -37,7 +38,36 @@ json user_json(const User& u) {
 }
 }  // namespace
 
-json CoreApp::handle_auth(const std::string& cmd, const json& q, bool remote, const std::string& from) {
+CoreApp::AdminCheck CoreApp::pc_admin_check(const json& q, const std::string& from) {
+    const json a = q.contains("auth") && q["auth"].is_object() ? q["auth"] : json::object();
+    const std::string id = str(a, "id"), pw = str(a, "password");
+    AdminCheck out; out.tried = id;
+    auto locked = [&](double wait_s) { return compose("这台电脑连着输错管理员密码太多次，{0} 分钟后再试", {val(std::to_string(static_cast<int>(std::ceil(wait_s / 60.0))))}); };
+    std::optional<User> u;
+    {
+        std::lock_guard<std::mutex> g(m_);
+        const double now = wall_now();
+        const PcFails& f = pc_fails_[from];
+        if (f.until > now) { out.why = locked(f.until - now); return out; }       // 锁着：连哈希都不算，刷再多条也不费事
+        if (const User* p = users_->find(id)) u = *p;
+    }
+    const bool good = UserStore::matches(u ? &*u : nullptr, pw);           // 两万遍哈希：在锁外面算
+    std::lock_guard<std::mutex> g(m_);
+    const double now = wall_now();
+    PcFails& f = pc_fails_[from];
+    if (!good) {
+        if (++f.n >= UserStore::kMaxFails) { f = PcFails{0, now + UserStore::kLockSeconds}; out.why = locked(UserStore::kLockSeconds); }
+        else out.why = Text{"管理员的账号或密码不对", {}};
+        return out;
+    }
+    f = PcFails{};
+    if (u->disabled) { out.why = Text{"管理员的账号或密码不对", {}}; return out; }       // 停用了的和不对一样回答
+    if (u->role != "admin") { out.why = Text{"这一项要管理员账号才能改", {}}; return out; }
+    out.ok = true; out.admin = *u;
+    return out;
+}
+
+json CoreApp::handle_auth(const std::string& cmd, const json& q, bool remote, const std::string& from, const AdminCheck* pre) {
     const double now = wall_now();
     if (cmd == "auth.status") { json r = {{"ok", true}}; r["auth"] = auth_json(); return r; }
 
@@ -88,14 +118,27 @@ json CoreApp::handle_auth(const std::string& cmd, const json& q, bool remote, co
     }
 
     // ── PC 工作站管账号 ──
-    const json a = q.contains("auth") && q["auth"].is_object() ? q["auth"] : json::object();
-    const std::string admin_id = str(a, "id");
-    int left = 0; double wait_s = 0;
-    const LoginResult res = users_->check(admin_id, str(a, "password"), now, &left, &wait_s);
-    const User* adm = users_->find(admin_id);
-    if (res == LoginResult::Locked) return fail(compose("连着输错太多次，{0} 分钟后再试", {val(std::to_string(static_cast<int>(std::ceil(wait_s / 60.0))))}));
-    if (res != LoginResult::Ok || !adm) return fail("管理员的账号或密码不对");
-    if (adm->role != "admin") return fail("这一项要管理员账号才能改");
+    // PC 来的：管理员密码已经在锁外面验过了（pc_admin_check）；没验过的（触摸屏本机发的）照原来的走
+    const User* adm = nullptr;
+    if (remote) {
+        if (!pre) return fail("管理员的账号或密码不对");
+        if (!pre->ok) {
+            // 没验过也记一笔：有人在 PC 上试管理员密码，事后要查得到。记输的账号名，不记密码
+            log_event(-1, "pc", who_of(true, from), "auth.fail", "PC 管账号时管理员密码没对上：输的账号是「" + pre->tried + "」");
+            return fail(pre->why);
+        }
+        adm = users_->find(pre->admin.id);
+        if (!adm || adm->disabled || adm->role != "admin") return fail("管理员的账号或密码不对");     // 验完到拿锁之间被停用、降级了
+    } else {
+        const json a = q.contains("auth") && q["auth"].is_object() ? q["auth"] : json::object();
+        const std::string admin_id = str(a, "id");
+        int left = 0; double wait_s = 0;
+        const LoginResult res = users_->check(admin_id, str(a, "password"), now, &left, &wait_s);
+        adm = users_->find(admin_id);
+        if (res == LoginResult::Locked) return fail(compose("连着输错太多次，{0} 分钟后再试", {val(std::to_string(static_cast<int>(std::ceil(wait_s / 60.0))))}));
+        if (res != LoginResult::Ok || !adm) return fail("管理员的账号或密码不对");
+        if (adm->role != "admin") return fail("这一项要管理员账号才能改");
+    }
     // 记录里「谁做的」：哪台 PC（它报的名字或地址）上的哪个管理员
     const std::string src = remote ? "pc" : "touch";
     const std::string who = (remote ? who_of(true, from) + " / " : std::string()) + adm->name;

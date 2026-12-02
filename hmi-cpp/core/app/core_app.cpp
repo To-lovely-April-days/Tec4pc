@@ -603,6 +603,9 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             auto it = pc_names_.find(from);
             pc_.who = it != pc_names_.end() && !it->second.empty() ? it->second : from;
         }
+        // PC 管账号：管理员密码先在大锁外面验（见 pc_admin_check），下面拿着锁只做改账号那一下
+        std::optional<AdminCheck> pre;
+        if (remote && cmd.rfind("user.", 0) == 0) pre = pc_admin_check(q, from);
         if (cmd == "state") { std::lock_guard<std::mutex> g(m_); r = json::parse(state_json()); }
         // user.* 不归「允许远程控制」管：它管的是账号，不是这台设备在干什么，而且每一条自己带着管理员的账号密码
         else if (remote && !settings_.tcp.allow_remote_control && !kReadOnly.count(cmd) && cmd.rfind("user.", 0) != 0) r = fail("触摸屏上关了「允许远程控制」，PC 只能看");
@@ -634,7 +637,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
             // trend.get / profile.set / mark.add 这些也拿 ch 当下标使，ch:99 会越界——
             // 而且它们是只读命令，关了「允许远程控制」也挡不住，局域网里谁发一条都能把核心打死
             //（用户 2026-11-29 报的，照着发了一条，核心当场退出）
-            if (cmd.rfind("auth.", 0) == 0 || cmd.rfind("user.", 0) == 0) r = handle_auth(cmd, q, remote, from);
+            if (cmd.rfind("auth.", 0) == 0 || cmd.rfind("user.", 0) == 0) r = handle_auth(cmd, q, remote, from, pre ? &*pre : nullptr);
             else if ((needs_ch || q.contains("ch")) && (c < 0 || c > 1)) r = fail("通道只能是 1 或 2");
             // 序列或自整定在跑的时候，手动的控温 / 搅拌 / 加料命令要受控
             // Helm 接管着这个工位、电脑也连着：触摸屏上不能另起炉灶（步骤在 Helm 里改），但「停」照样能按（安全优先）。
