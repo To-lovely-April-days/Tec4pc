@@ -398,11 +398,14 @@ struct App {
     }
 
     // ── 没连上控制核心时的那一屏 ──
-    // 整屏换成设计稿里的 NoLink 那一页（用户 2026-11-25 从三个方案里选的「丙」：深色满屏，现场隔几米也看得见）。
+    // 整屏换成设计稿里的 NoLink 那一页：大的警告图标 + 几行字 + 下面一块「怎么办」，白底
+    // （用户 2026-12-03 定的；之前是深蓝满屏。样稿在 ui/design/草稿_连不上核心/）。
     // 不在页面上蒙白纱——底下是设计稿的样例数字（65.0、结晶工艺-0824），看着像真的，容易误读。
     Page nolink;
     bool ever_linked = false;      // 连上过没有：决定说「还没连上」还是「断开了」
     int nolink_tick = 0;
+    int nolink_case = -1;          // 屏上现在写的是哪一种：0 还没连上 1 断开了；-1 = 还没写过
+    std::chrono::steady_clock::time_point nolink_since{};      // 这一回是从什么时候开始连不上的
 
     void nolink_show() {
         if (!nolink.scr) {
@@ -412,23 +415,37 @@ struct App {
                 lv_obj_remove_flag(nolink.scr, LV_OBJ_FLAG_SCROLLABLE);
                 nolink.ui = std::make_unique<Ui>();
                 d.build(nolink.scr, *nolink.ui);
+                nolink_case = -1;      // 换语言会把这一屏拆了重搭：重搭出来是设计稿上的样例字，得重新写一遍
             }
             if (!nolink.scr) return;
         }
-        if (lv_screen_active() != nolink.scr) lv_screen_load(nolink.scr);
         Ui& u = *nolink.ui;
-        // 一直没连上，和跑着跑着掉线，是两回事，话要说得不一样
-        u.set_text("nl.title", ever_linked ? "和控制核心断开了" : "未连上控制核心");
-        u.set_text("nl.where", host + " : " + std::to_string(port));
-        // 地址长短不一：装它的小条跟着宽窄，并保持居中
-        if (lv_obj_t* chip = u.box("nl.chip")) if (lv_obj_t* lb = u.label("nl.where")) {
-            const int w = label_w(lb) + 40 * UI_SCALE;
-            if (lv_obj_get_width(chip) != w) { lv_obj_set_width(chip, w); lv_obj_set_x(chip, (W - w) / 2); }
+        const bool fresh = lv_screen_active() != nolink.scr;
+        if (fresh) { lv_screen_load(nolink.scr); nolink_since = std::chrono::steady_clock::now(); nolink_tick = 0; }
+        // 一直没连上，和跑着跑着掉线，是两回事：
+        //   断开了 —— 红三角。屏看不到了，可设备不一定停了（核心还活着的话照样在控温），所以多一行红字叫人先别碰釜；
+        //   还没连上 —— 黄三角，口气轻：多半只是刚开机、核心还在起来
+        const int which = ever_linked ? 1 : 0;
+        if (which != nolink_case || fresh) {
+            nolink_case = which;
+            if (lv_obj_t* ic = u.box("nl.icon")) lv_image_set_src(ic, sign_img(which ? "danger" : "warn"));
+            sign_fx_start(nolink.scr, u, "nl.icon", which ? 0xE5484D : 0xFFC400);
+            u.set_text("nl.title", which ? "和控制核心断开了" : "还没连上控制核心");
+            u.set_text("nl.main", which ? "这块屏现在读不到数据，也下不了命令" : "刚开机的话稍等几秒，控制核心正在启动");
+            u.set_text("nl.warn", which ? "设备不一定停了：釜可能还在加热或制冷，先不要开盖、不要碰釜" : "");
+            u.set_text("nl.s1", which ? "等一会儿：程序一直在自己重连，连上了会回到原来那一页" : "等一会儿：连上了会自己进到主界面");
+            u.set_text("nl.s2", which ? "超过 1 分钟还连不上：把触摸屏重启一次，控制核心会跟着一起启动" : "超过 1 分钟还连不上：把触摸屏重启一次");
+            u.set_text("nl.s3", which ? "重启以后还是这一屏：记下上面那行地址和时间，联系售后" : "重启以后还是这一屏：记下上面那行地址，联系售后");
         }
-        if (++nolink_tick % 4 == 0) {      // 每两秒多一个点，转一圈：看得出程序还活着
-            static const char* d[] = {"正在自动重试", "正在自动重试 ·", "正在自动重试 · ·", "正在自动重试 · · ·"};
-            u.set_text("nl.retry", d[(nolink_tick / 4) % 4]);
-        }
+        // 中间那条小牌子：连的是哪、断了多久、还在重连。每次来都重写（半秒一次）：秒数在走，
+        // 后面的点两秒多一个、转一圈——看得出程序还活着
+        const long sec = static_cast<long>(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - nolink_since).count());
+        char clock[16];
+        std::snprintf(clock, sizeof clock, "%02ld:%02ld", sec / 60, sec % 60);
+        static const char* dots[] = {"", " ·", " · ·", " · · ·"};
+        ++nolink_tick;
+        u.set_text_raw("nl.where", ui::fmt(which ? "{0} : {1}　|　已断开 {2}　|　正在自动重连{3}" : "{0} : {1}　|　已等待 {2}　|　正在自动重连{3}",
+                                           {host, std::to_string(port), clock, dots[(nolink_tick / 4) % 4]}));
     }
 
     /// 连上了：回到原来那一页

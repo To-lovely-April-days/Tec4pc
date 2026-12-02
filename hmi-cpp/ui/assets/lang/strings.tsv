@@ -331,10 +331,15 @@ Tr 超过上限 180.0 ℃（实测 180.6 ℃）	Tr above the 180.0 ℃ limit (me
 已确认	Acknowledged						
 冷媒温度过高 46.2 ℃（上限 45.0 ℃，TEC 的热排不出去）	Coolant 46.2 ℃ > limit 45.0 ℃ (TEC cannot reject heat)						
 每一炉自己的报警也记在它的事件日志里，导出能看到	Each run also keeps its own alarms in its event log, visible in the export						
-未连上控制核心	Not connected to the control core						
-机器上的控制核心（tec_core）是不是在运行	Check whether the control core (tec_core) is running on this machine						
-地址和端口对不对，网络通不通	Check the address and port, and that the network is up						
-正在自动重试 · · ·	Retrying · · ·						
+和控制核心断开了	Lost the control core						
+这块屏现在读不到数据，也下不了命令	This screen cannot read data or send commands right now						
+设备不一定停了：釜可能还在加热或制冷，先不要开盖、不要碰釜	The unit may still be running: the reactor may be heating or cooling. Do not open or touch it.						
+127.0.0.1 : 5020　|　已断开 00:42　|　正在自动重连 · · ·	127.0.0.1 : 5020　|　Lost for 00:42　|　Reconnecting · · ·						
+怎么办	What to do						
+等一会儿：程序一直在自己重连，连上了会回到原来那一页	Wait: it keeps reconnecting and returns to your page by itself						
+超过 1 分钟还连不上：把触摸屏重启一次，控制核心会跟着一起启动	Over 1 minute: restart the touch panel; the core starts with it						
+重启以后还是这一屏：记下上面那行地址和时间，联系售后	Still here after restart: note the address and time, call service						
+连上以后这一屏自己消失，不用点任何地方	This screen goes away by itself once connected. No need to tap anything.						
 运行中 · 4 / 6	Running · 4 / 6						
 未登录	Guest						
 冷却结晶-批次A12	Cooling crystallization A12						
@@ -1230,10 +1235,13 @@ pH 电极测、调节泵加，把 pH 维持在目标附近；走满维持时长�
 标记没加上	The marker was not added						
 快照没存成	The snapshot was not saved						
 快照已存在本机（导出目录 / 快照）	Snapshot saved on this machine (Exports folder)						
-和控制核心断开了	Lost the control core						
-正在自动重试	Retrying						
-正在自动重试 ·	Retrying ·						
-正在自动重试 · ·	Retrying · ·						
+还没连上控制核心	Not connected to the control core yet						
+刚开机的话稍等几秒，控制核心正在启动	If you just powered on, wait a few seconds while the core starts						
+等一会儿：连上了会自己进到主界面	Wait: the main screen opens by itself once connected						
+超过 1 分钟还连不上：把触摸屏重启一次	Over 1 minute: restart the touch panel						
+重启以后还是这一屏：记下上面那行地址，联系售后	Still here after restart: note the address above, call service						
+{0} : {1}　|　已断开 {2}　|　正在自动重连{3}	{0} : {1}　|　Lost for {2}　|　Reconnecting{3}						
+{0} : {1}　|　已等待 {2}　|　正在自动重连{3}	{0} : {1}　|　Waiting {2}　|　Reconnecting{3}						
 蒸回流进行中改不了温差：先停下，改好再开	Cannot change ΔT while refluxing: stop it, change it, start again						
 通道 {0} · 蒸回流：夹套比釜内高	Channel {0} · Reflux: Tj − Tr						
 通道 {0} · 目标 Tj	Channel {0} · target Tj						
@@ -1280,6 +1288,13 @@ Helm 控制	Helm control
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 未连上控制核心	Not connected to the control core						
+# 机器上的控制核心（tec_core）是不是在运行	Check whether the control core (tec_core) is running on this machine						
+# 地址和端口对不对，网络通不通	Check the address and port, and that the network is up						
+# 正在自动重试 · · ·	Retrying · · ·						
+# 正在自动重试	Retrying						
+# 正在自动重试 ·	Retrying ·						
+# 正在自动重试 · ·	Retrying · ·						
 # 退出程序	Quit						
 # 退出界面程序，回到 Windows 桌面	Quit the HMI program and go back to the Windows desktop						
 # 通道 1 · 21:57:42 · 第 1 回	Channel 1 · 21:57:42 · time 1						
