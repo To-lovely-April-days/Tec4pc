@@ -56,7 +56,7 @@ bool export_action(const std::string& a) {
         if (static_cast<int>(exv.picked.size()) == n) exv.picked.clear();
         else for (auto& x : exv.runs) exv.picked.insert(x.value("id", ""));
     } else if (a == "ex:go") {
-        if (exv.picked.empty()) exv.msg = "先勾上要导出的炉次";
+        if (exv.picked.empty()) { exv.msg = "先勾上要导出的炉次"; sign_refused(exv.msg, false); }
         else {
             static const int secs[3] = {1, 10, 60};
             json ids = json::array();
@@ -76,8 +76,9 @@ bool export_action(const std::string& a) {
                 const json dr = ask({{"cmd", "drives.list"}});
                 if (dr.value("ok", false) && dr["drives"].is_array() && !dr["drives"].empty()) exv.msg = ui::fmt("已导出 {0} 炉　·　{1}", {cnt, copy_to_usb()});
                 else exv.msg = ui::fmt("已导出 {0} 炉，放在本机 {1}　·　没插 U 盘，插上再点一次", {cnt, dir});
+                sign_done(ui::fmt("已导出 {0} 炉", {cnt}));       // 放在哪、拷没拷到 U 盘，页面底下那一行写着
             }
-            else exv.msg = core_text(r, "error", "没导出来");
+            else { exv.msg = core_text(r, "error", "没导出来"); sign_refused(exv.msg); }
         }
     }
     refresh();

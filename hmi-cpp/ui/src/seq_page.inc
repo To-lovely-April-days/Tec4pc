@@ -287,7 +287,7 @@ bool seq_action(const std::string& a) {
         std::string why = seq_edit_refusal(ci, target);
         // 清空、新建是把整条换掉，连做完的那几步也没了，暂停着不行
         if (why.empty() && seq_paused(ci) && (a == "seq:clear" || a == "seq:new")) why = "暂停着不能清空或新建；要重来先结束序列";
-        if (!why.empty()) { v.msg = why; refresh(); return true; }
+        if (!why.empty()) { v.msg = why; sign_refused(why, false); refresh(); return true; }
     }
     if (a == "seq:discard") { v.steps = v.base; v.draft = false; v.msg.clear(); v.sel = std::max(0, std::min(v.sel, static_cast<int>(v.steps.size()) - 1)); refresh(); return true; }
     if (a == "seq:apply") { if (v.draft && seq_paused(ci)) seqedit_open(ci); return true; }
@@ -302,9 +302,10 @@ bool seq_action(const std::string& a) {
         const json r = ask(q);
         if (sedlg.scr) lv_obj_add_flag(sedlg.scr, LV_OBJ_FLAG_HIDDEN);
         // 核心不收（比如哪个数出了安全限值）：单子收起来，它的话显示在底栏；屏上攒着的不丢，改对了再点一次
-        if (!r.value("ok", false)) { v.msg = core_text(r, "error", "没存进去"); refresh(); return true; }
+        if (!r.value("ok", false)) { v.msg = core_text(r, "error", "没存进去"); sign_refused(v.msg); refresh(); return true; }
         v.reason.clear(); v.msg.clear();
         seq_fetch(ci); v.key.clear(); poll();
+        sign_done("修改已应用", "已记入这一炉的记录");
         return true;
     }
     if (a.rfind("sq:sel:", 0) == 0) { const int i = a[7] - '0'; if (i < n) v.sel = i; refresh(); return true; }
@@ -374,6 +375,7 @@ bool seq_action(const std::string& a) {
         char b[48]; std::strftime(b, sizeof b, "序列 %m-%d %H:%M", &tm);
         const json r = ask({{"cmd", "seq.start"}, {"ch", channel}, {"name", v.name.empty() ? std::string(b) : v.name}});
         v.msg = r.value("ok", false) ? "" : core_text(r, "error", "开始不了");
+        sign_refused(v.msg);
         poll();
         return true;
     }
@@ -382,9 +384,10 @@ bool seq_action(const std::string& a) {
     if (a == "seq:pause") {
         const bool paused = st.is_object() && st.contains("ch") && st["ch"][ci]["seq"].value("state", "idle") == "paused";
         // 有改动还攒在屏上就不让「继续」：继续了机器照的是核心里那一份，屏上画的却是改过的，两边对不上
-        if (paused && v.draft) { v.msg = "有改动还没生效：先「应用修改」或「放弃修改」，再继续"; refresh(); return true; }
+        if (paused && v.draft) { v.msg = "有改动还没生效：先「应用修改」或「放弃修改」，再继续"; sign_refused(v.msg, false); refresh(); return true; }
         const json r = ask({{"cmd", paused ? "seq.resume" : "seq.pause"}, {"ch", channel}});
         v.msg = r.value("ok", false) ? "" : core_text(r, "error", paused ? "继续不了" : "暂停不了");
+        sign_refused(v.msg);
         poll();
         return true;
     }

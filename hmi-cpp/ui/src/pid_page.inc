@@ -459,8 +459,8 @@ bool pid_action(const std::string& a) {
         if (!v.dirty) v.msg = "没有改动";
         else {
             const json r = ask({{"cmd", "gains.set"}, {"ch", ci + 1}, {"rows", v.rows}});
-            if (r.value("ok", false)) { v.dirty = false; v.msg = "已应用并存入本通道独立增益表"; pid_fetch(ci, true); }
-            else v.msg = core_text(r, "error", "没应用成");
+            if (r.value("ok", false)) { v.dirty = false; v.msg = "已应用并存入本通道独立增益表"; pid_fetch(ci, true); sign_done("增益表已应用", "已存入本通道独立增益表"); }
+            else { v.msg = core_text(r, "error", "没应用成"); sign_refused(v.msg); }
         }
     } else if (a == "pg:undo") { v.dirty = false; pid_fetch(ci, true); v.msg = "已放弃修改"; }
     else if (a == "pg:reload") {

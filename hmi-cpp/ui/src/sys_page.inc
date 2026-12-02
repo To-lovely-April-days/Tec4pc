@@ -47,9 +47,8 @@ void exit_dlg_show() {
     // 几种样子不是几套元素，是同一个元素换颜色（设计稿里 display:none 的东西运行时根本不存在，见 ui/tools/dump.js）
     const int look = !exit_err.empty() ? 1 : !connected ? 2 : run ? 1 : 0;
     if (u.changed("xq.look", look)) {
-        if (lv_obj_t* b = u.box("xq.band")) bg(b, look == 1 ? 0xFDECEC : 0xF3F7FC, 255);
-        if (lv_obj_t* d = u.box("xq.dot")) bg(d, look == 1 ? 0xE5484D : look == 2 ? 0xC77700 : 0x9AA5B1, 255);
-        u.set_text_color("xq.run", look == 1 ? 0xA32B2F : look == 2 ? 0x8A5A00 : 0x4F5B67);
+        // 字直接浮在暗底上（2026-12-02 换的样子，没有原来那条带底色的横条了）：红 / 黄 / 浅灰都用亮的那一组
+        u.set_text_color("xq.run", look == 1 ? 0xFF9C9F : look == 2 ? 0xFFD88A : 0xD5DEEA);
     }
     // 「连控制核心一起退」：这一下会把炉子停掉，所以只有两个通道都停着才亮
     exit_all_ok = connected && !run;
@@ -58,10 +57,10 @@ void exit_dlg_show() {
     if (u.changed("xq.all", (exit_all_ok ? 1 : 0) | (connected ? 2 : 0))) {
         // 设计稿里那圈线是 inset 的 box-shadow，gen.py 翻成的是 border 不是 outline（看 ui/gen/pages_1.inc 里的 bd()）——
         // 一开始按 outline 改，颜色怎么设都不动
-        if (lv_obj_t* b = u.box("xq.all")) lv_obj_set_style_border_color(b, lv_color_hex(exit_all_ok ? 0xE5484D : 0xD5DEE8), 0);
-        u.set_text_color("xq.all.t", exit_all_ok ? 0xE5484D : 0x9AA5B1);
+        if (lv_obj_t* b = u.box("xq.all")) lv_obj_set_style_border_color(b, lv_color_hex(exit_all_ok ? 0xFF7A7F : 0x5C6B7E), 0);
+        u.set_text_color("xq.all.t", exit_all_ok ? 0xFF8A8E : 0x7E8C9E);
         u.set_text("xq.note", exit_all_ok ? "炉子会停，设备不再受控" : !connected ? "连不上控制核心" : "两个通道都待机时才能点");
-        u.set_text_color("xq.note", 0x8792A0);
+        u.set_text_color("xq.note", 0x8FA0B5);
     }
 }
 
@@ -84,7 +83,7 @@ bool sys_action(const std::string& a) {
     }
     // 「通信设置」里「本机地址」那一行右边的按钮：地址现在能改了，点一下就跳到网络那一页
     if (a == "cm:net") { show("Net"); return true; }
-    if (a == "sy:exit") { exit_err.clear(); exit_dlg_show(); lv_obj_remove_flag(exitdlg.scr, LV_OBJ_FLAG_HIDDEN); return true; }
+    if (a == "sy:exit") { exit_err.clear(); exit_dlg_show(); lv_obj_remove_flag(exitdlg.scr, LV_OBJ_FLAG_HIDDEN); if (exitdlg.ui) sign_fx_start(exitdlg.scr, *exitdlg.ui, "xq.icon", 0x3B8FE0); return true; }
     if (a == "xq:no") { if (exitdlg.scr) lv_obj_add_flag(exitdlg.scr, LV_OBJ_FLAG_HIDDEN); return true; }
     if (a == "xq:yes") { quit = true; return true; }
     if (a == "xq:all") {

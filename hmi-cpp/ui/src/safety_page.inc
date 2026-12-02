@@ -23,7 +23,7 @@ bool safety_action(const std::string& a) {
     const int ci = channel - 1, k = a[8] - '0';
     SafetyView& v = sfv[ci];
     if (!v.lim.is_object()) return true;
-    if (seq_locked(ci)) { v.msg = "序列运行中不能改安全限值"; refresh(); return true; }
+    if (seq_locked(ci)) { v.msg = "序列运行中不能改安全限值"; sign_refused(v.msg, false); refresh(); return true; }
     const double lo = v.lim.value("tr_min", -40.0), hi = v.lim.value("tr_max", 180.0), rate = v.lim.value("rate_max_k_per_min", 0.0);
     static const char* field[3] = {"tr_min", "tr_max", "rate_max_k_per_min"};
     static const char* title[3] = {"釜内温度下限 Tr min", "釜内温度上限 Tr max", "变温速率上限（填 0 = 不检测）"};
@@ -128,7 +128,9 @@ void alarm_refresh() {
     const json* shown = nullptr;
     for (auto& a : alv.list) if (!a.value("acked", false)) { shown = &a; break; }
     if (!shown) return;
-    if (lv_obj_has_flag(aldlg.scr, LV_OBJ_FLAG_HIDDEN)) { lv_obj_remove_flag(aldlg.scr, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(aldlg.scr); }     // 盖在别的弹窗（键盘之类）上面
+    const bool fresh = lv_obj_has_flag(aldlg.scr, LV_OBJ_FLAG_HIDDEN);
+    if (fresh) { lv_obj_remove_flag(aldlg.scr, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(aldlg.scr); }     // 盖在别的弹窗（键盘之类）上面
+    const bool another = alv.shown_id != shown->value("id", -1);        // 确认了一条、露出下一条：图标再蹦一次，让人看出换了
     alv.shown_id = shown->value("id", -1);
     Ui& u = *aldlg.ui;
     const int ch = shown->value("ch", 1);
@@ -145,14 +147,21 @@ void alarm_refresh() {
     // 所以按核心给的 stopped 换一套说法和颜色（用户 2026-11-30）。老核心没有这一项，当它是真停了
     const bool stopped = shown->value("stopped", true);
     u.set_text("al.head", stopped ? "安全联锁 · 停止控温" : "设备报警 · 控温继续");
-    if (lv_obj_t* bar = u.box("al.head.bar")) if (u.changed("al.head.bar", stopped)) bg(bar, stopped ? 0xE5484D : 0xE07B00, 255);
+    // 两种报警两套样子：停了的 = 红三角、暗红底、红键；没停的 = 黄三角、深蓝底、黄键（黄底上的字要用深色才看得清）
+    if (u.changed("al.kind", stopped)) {
+        if (lv_obj_t* ic = u.box("al.icon")) lv_image_set_src(ic, sign_img(stopped ? "danger" : "warn"));
+        if (lv_obj_t* s = u.box("al.scrim")) bg(s, stopped ? 0x4A0C10 : 0x0A1424, 237);
+        if (lv_obj_t* b = u.box("al.ok")) bg(b, stopped ? 0xE5484D : 0xFFC400, 255);
+        u.set_text_color("al.ok", stopped ? 0xFFFFFF : 0x1B2633);
+    }
+    if (fresh || another) sign_fx_start(aldlg.scr, u, "al.icon", stopped ? 0xE5484D : 0xFFC400);
     u.set_text_raw("al.title", alarm_title(*shown));
     u.set_text_raw("al.action", ui::fmt("安全层已执行：{0}", {ui::tr(shown->value("action", ""))}));
     u.set_text("al.fix", alarm_fix(shown->value("key", std::string())));
     // 那颗点：情况没了才是绿的。没了结还点着绿灯，人会以为已经好了
     const bool gone = shown->value("cleared", false);
-    if (lv_obj_t* d = u.box("al.dot")) if (u.changed("al.dot", gone)) bg(d, gone ? 0x00B368 : 0xE07B00, 255);
-    u.set_text_color("al.now", gone ? 0x0A8A4F : 0x8A5A00);
+    // 字是直接浮在暗底上的，颜色要用亮的那一组（原来白卡上的深绿、深黄在这儿看不清）
+    u.set_text_color("al.now", gone ? 0x7FE3A8 : 0xFFD88A);
     // 整机的报警没有哪一路的实测可摆（而且多半正是读不到），摆「好了没有」——
     // 原来这一行是空的，只剩一颗孤零零的点挂在那儿
     if (ch < 1 || ch > 2) u.set_text("al.now", gone ? "这台设备已经恢复，确认就能继续" : "这台设备现在还是读不到");
@@ -162,6 +171,8 @@ void alarm_refresh() {
                                                        : ui::fmt("现在实测：Tj {0} ℃", {f1(c.value("tj", 0.0))}));
     }
     u.show("al.all", na > 1);
+    // 「全部确认」不在的时候，剩下那一个键挪到正中；在的时候回到设计稿里并排的位置
+    if (lv_obj_t* ok = u.box("al.ok")) if (u.changed("al.ok.x", na > 1)) lv_obj_set_x(ok, na > 1 ? 648 * UI_SCALE : (W - lv_obj_get_width(ok)) / 2);
 }
 
 // ── 报警记录（点顶栏的铃、没有待确认的报警时出来）──

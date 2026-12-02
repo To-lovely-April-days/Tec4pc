@@ -151,6 +151,7 @@ bool comm_action(const std::string& a) {
             if (!r.value("ok", false)) { commdlg.ui->set_text("cd.msg", core_text(r, "error", "没存进去")); return true; }
             cmv.msg = ui::fmt("「{0}」的参数已保存，重启控制核心后生效", {ui::tr(d.value("label", ""))});
             ced_dev.open = false; lv_obj_add_flag(commdlg.scr, LV_OBJ_FLAG_HIDDEN);
+            sign_done("参数已保存", "重启控制核心后生效");
             comm_fetch(true); refresh();
             return true;
         }

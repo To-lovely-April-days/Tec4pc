@@ -44,6 +44,11 @@ for name in pages:
         (B / f'_{name}_{tag}.html').write_text(src.replace('</body>', css + '</body>'), encoding='utf-8')
         subprocess.run([SHOT, str(B / f'_{name}_{tag}.html'), str(B / f'_{name}_{tag}.png'), '1280', '720', '1'], check=True, capture_output=True)
     Wp = Image.open(B / f'_{name}_w.png').convert('RGB'); Kp = Image.open(B / f'_{name}_k.png').convert('RGB')
+    # 下面裁图标是按「出图是 2 倍」算坐标的。出图要是 1 倍的（1280 宽），照样裁下去不报错，裁出来的却是
+    # 错位的半截图标——2026-12-02 用的是一个跟着屏幕倍数走的出图工具，跑到一半换了屏，最后七页的图全坏了，
+    # 到界面上才看出来。现在的出图工具（ui/tools/shot.swift）固定出 2 倍；这儿再拦一道，换了别的工具也不会悄悄出错
+    if Wp.size != (2560, 1440) or Kp.size != (2560, 1440):
+        sys.exit(f'{name}：出图是 {Wp.size}，不是 2560×1440。出图工具请用 ui/tools/shot（源码 ui/tools/shot.swift）')
     def cut(n):
         x0, y0 = round(n['x'] * 2) - 2, round(n['y'] * 2) - 2; x1, y1 = round((n['x'] + n['w']) * 2) + 2, round((n['y'] + n['h']) * 2) + 2
         w, k = Wp.crop((x0, y0, x1, y1)), Kp.crop((x0, y0, x1, y1)); out = Image.new('RGBA', w.size)

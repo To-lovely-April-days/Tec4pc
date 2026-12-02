@@ -452,7 +452,6 @@ static const char* kFitIds[] = {
     "pg.msg", "pg.info", // PID 整定
     "lib.info",          // 方案库
     "seq.chip", "ex.chip",  // 序列页、导出页下面那个胶囊（它的宽度是按字长现算的，字不拦住胶囊就撑出卡片）
-    "xq.run",            // 退出控制核心的弹窗
     "tr.win",            // 通道趋势：平时写「窗口 … min」，临时拿来说一句话
 };
 

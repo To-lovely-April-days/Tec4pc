@@ -52,7 +52,7 @@ bool lib_action(const std::string& a) {
         else if (seq_locked(ci)) lib.msg = ui::fmt("通道 {0} 的序列正在跑，结束了才能装", {std::to_string(ch)});
         else {
             const json r = ask({{"cmd", "seq.load"}, {"ch", ch}, {"steps", lib.steps}});
-            if (!r.value("ok", false)) lib.msg = core_text(r, "error", "没装进去");
+            if (!r.value("ok", false)) { lib.msg = core_text(r, "error", "没装进去"); sign_refused(lib.msg); }
             else {
                 // 装好了直接带到那个通道的任务序列页，让人马上看到装进去的是什么
                 sv[ci].key.clear(); sv[ci].sel = 0; sv[ci].msg = ui::fmt("已装入配方「{0}」", {lib.sel}); sv[ci].name = lib.sel;
@@ -84,7 +84,7 @@ bool lib_action(const std::string& a) {
                 for (auto& x : lib.list) if (x.value("name", "") == name) had = true;
                 const json r = ask({{"cmd", "recipe.save"}, {"name", name}, {"steps", steps}});
                 if (r.value("ok", false)) { lib.msg = had ? ui::fmt("已存为「{0}」（覆盖了同名的旧配方）", {name}) : ui::fmt("已存为「{0}」", {name}); lib.sel = name; lib.steps_of = "\x01"; lib.page = 0; }
-                else lib.msg = core_text(r, "error", "没存进去");
+                else { lib.msg = core_text(r, "error", "没存进去"); sign_refused(lib.msg); }
                 lib_fetch(true);
                 refresh();
             });

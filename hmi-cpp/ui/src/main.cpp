@@ -305,6 +305,7 @@ struct App {
     }
 
 #include "text_kb.inc"
+#include "sign_fx.inc"
 #include "seq_page.inc"
 #include "cry_page.inc"
 #include "trend_page.inc"
@@ -321,7 +322,7 @@ struct App {
 #include "vessel_fx.inc"
 
     // 弹窗和满屏那几页不在 pages 那张表里，各自是一个 Page。换语言时要连它们一起拆掉重搭
-    std::vector<Page*> aux_pages() { return {&kp, &tkb, &nolink, &commdlg, &exitdlg, &stepdlg, &sedlg, &umenu, &aldlg, &allist, &langdlg, &tunedlg}; }
+    std::vector<Page*> aux_pages() { return {&kp, &tkb, &nolink, &commdlg, &exitdlg, &stepdlg, &sedlg, &umenu, &aldlg, &allist, &langdlg, &tunedlg, &signdlg}; }
 
     json ask(const json& q) {
         // 不等的连接：机器关着 / 地址填错时，这里立刻回来，界面照常刷新——
@@ -477,11 +478,27 @@ struct App {
         return ui::tr("暂停");
     }
 
+    // 按屏上现在选的方式、目标、到达方式开始控温。核心不收就把它的话浮出来
+    void temp_start(int chn) {
+        const int ci = chn - 1;
+        json q = {{"cmd", "temp.start"}, {"ch", chn}, {"mode", mode[ci] == 1 ? "jacket" : "reactor"}, {"target", pending_sp[ci]},
+                  {"arrive", arrive[ci] == 1 ? "rate" : arrive[ci] == 2 ? "duration" : "fast"}};
+        if (arrive[ci] == 1) q["rate_k_per_min"] = arrive_val[ci];
+        if (arrive[ci] == 2) q["duration_min"] = arrive_val[ci];
+        if (mode[ci] == 2) q = {{"cmd", "temp.reflux"}, {"ch", chn}, {"delta_k", reflux_dk[ci]}};
+        if (mode[ci] == 3) q = {{"cmd", "temp.profile"}, {"ch", chn}};       // 不带曲线：核心用它存着的那条手动曲线
+        const json r = ask(q);
+        const std::string why = r.value("ok", false) ? "" : core_text(r, "error", "开始不了");
+        cry_msg[ci] = mode[ci] == 3 ? why : "";
+        sign_refused(why);
+    }
+
     void action(const std::string& a) {
         const json ch = channel;
         const int ci = channel - 1;
         if (keypad_action(a)) return;
         if (text_kb_action(a)) return;
+        if (sign_action(a)) return;         // 通用提示（被拒 / 做成了 / 先问一句）上的键
         if (login_action(a)) return;        // 登录页、右上角的用户菜单
         if (lib_action(a)) return;          // 排在任务序列前面：「从配方库」这个键归它管
         if (seq_action(a)) return;
@@ -502,7 +519,7 @@ struct App {
             const double now_sp = run ? c.value("sp", 25.0) : pending_sp[ci];
             if (mode[ci] == 2) {
                 // 蒸回流填的不是目标温度，是「夹套比釜内高多少」。已经在回流时核心不收改动，先停再改
-                if (run) { ctl_msg[ci] = "蒸回流进行中改不了温差：先停下，改好再开"; refresh(); return; }
+                if (run) { ctl_msg[ci] = "蒸回流进行中改不了温差：先停下，改好再开"; sign_refused(ctl_msg[ci], false); refresh(); return; }
                 open_keypad(ui::fmt("通道 {0} · 蒸回流：夹套比釜内高", {std::to_string(channel)}), "K", reflux_dk[ci], 1, 30, f1(reflux_dk[ci]) + " K",
                             c["tr"].is_number() ? f1(c.value("tj", 0.0) - c["tr"].get<double>()) + " K" : "—", [this, ci](double v) { reflux_dk[ci] = v; refresh(); }, 1);
                 return;
@@ -557,17 +574,21 @@ struct App {
             const json& c = st["ch"][channel - 1];
             if (c.value("running", false)) ask({{"cmd", "temp.stop"}, {"ch", ch}});
             else {
-                json q = {{"cmd", "temp.start"}, {"ch", ch}, {"mode", mode[ci] == 1 ? "jacket" : "reactor"}, {"target", pending_sp[ci]},
-                          {"arrive", arrive[ci] == 1 ? "rate" : arrive[ci] == 2 ? "duration" : "fast"}};
-                if (arrive[ci] == 1) q["rate_k_per_min"] = arrive_val[ci];
-                if (arrive[ci] == 2) q["duration_min"] = arrive_val[ci];
-                if (mode[ci] == 2) q = {{"cmd", "temp.reflux"}, {"ch", ch}, {"delta_k", reflux_dk[ci]}};
-                if (mode[ci] == 3) {
-                    if (cry_shown(c).empty()) { cry_msg[ci] = "先点「编辑曲线」加几段"; refresh(); return; }
-                    q = {{"cmd", "temp.profile"}, {"ch", ch}};       // 不带曲线：核心用它存着的那条手动曲线
+                if (mode[ci] == 3 && cry_shown(c).empty()) { cry_msg[ci] = "先点「编辑曲线」加几段"; sign_refused(cry_msg[ci], false); refresh(); return; }
+                // 要往下降温（目标比现在低）而冷却水阀这会儿还关着：先问一句冷却水接好了没有（用户 2026-12-02）。
+                // 没接水就制冷，热排不出去，过一会儿是冷媒超温报警、停控——不如开始之前提醒。
+                // 只在「釜内 / 夹套定温」这两种方式问：目标和现在各是多少在这儿是明摆着的；
+                // 结晶曲线和蒸回流往哪边走要看曲线和沸点，这里说不准，不乱问。水阀已经开着说明水在用，也不问
+                const json& now_t = mode[ci] == 1 ? c["tj"] : c["tr"].is_number() ? c["tr"] : c["tj"];
+                const bool cooling = (mode[ci] == 0 || mode[ci] == 1) && now_t.is_number() && pending_sp[ci] < now_t.get<double>() && !st.value("valve_open", false);
+                if (cooling) {
+                    const int at_ch = channel;
+                    sign_show("warn", "冷却水接好了吗？", ui::fmt("目标 {0} ℃ 低于现在的 {1} ℃，要用到制冷", {f1(pending_sp[ci]), f1(now_t.get<double>())}),
+                              ui::tr("没有冷却水就制冷，热量排不出去，设备会报警并停止控温"), "先不开始", "接好了，开始控温",
+                              [this, at_ch]() { temp_start(at_ch); poll(); }, 0, true);
+                    return;
                 }
-                const json r = ask(q);
-                cry_msg[ci] = mode[ci] == 3 && !r.value("ok", false) ? core_text(r, "error", "开始不了") : "";
+                temp_start(channel);
             }
             poll();
         }
@@ -967,6 +988,7 @@ TEC_API int tec_hmi_tick(void) try {
     if (!e.ready) return 100;
     const auto now = std::chrono::steady_clock::now();
     if (now - e.last_poll >= std::chrono::milliseconds(500)) { e.last_poll = now; e.app->poll(); }
+    e.app->sign_tick();              // 自己消失的那种提示：到点就收
     e.app->trend_gesture();          // 两指缩放 / 单指拖：每一帧都看一眼手指，不能等那半秒一次的刷新
     const uint32_t wait = lv_timer_handler();
     // 趁没人按着屏幕，把还没看过的页先在内存里画一遍（第一次点进去就不用现算了）
@@ -1240,6 +1262,7 @@ int main(int argc, char** argv) {
         if (windowed && !win::pump()) return 0;        // 窗口被关掉了
 #endif
         if (now - last_poll >= std::chrono::milliseconds(500)) { last_poll = now; app.poll(); }
+        app.sign_tick();             // 自己消失的那种提示：到点就收
         app.trend_gesture();         // 两指缩放 / 单指拖：每一圈都看一眼手指（见 trend_page.inc）
         const uint32_t wait = lv_timer_handler();
         // 查「哪一下慢」用：设了环境变量 UI_TIME，一圈超过 50 毫秒就往 tec_hmi_time.log 里记一行（Windows 上程序没有命令行窗口，所以写文件）
