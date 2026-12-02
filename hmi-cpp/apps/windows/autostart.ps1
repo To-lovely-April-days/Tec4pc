@@ -48,17 +48,34 @@ if (-not (Test-Path -LiteralPath (Join-Path $dir 'assets'))) { Stop-Here "这个
 $user = (Get-CimInstance Win32_ComputerSystem).UserName
 if (-not $user) { $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 
-# 数据目录：以前装过就接着用原来那个（重装不该把数据换个地方），没装过就给一个缺省，让人确认
-$data = Join-Path $dir 'data'
+# 数据目录：不问人，自己找（用户 2026-12-02：不知道该填什么，就按现在在用的那个）。
+# 程序不带 --data 时把数据放在「启动它的那个文件夹」下面的 data 里，所以「现在在用的」取决于平时怎么开它：
+#   双击 tec_core.exe                     → 程序旁边的 data
+#   照编译说明先 cd 到 hmi-cpp 再敲命令   → hmi-cpp\data（程序在 hmi-cpp\build\Release 里，往上两层）
+# 找的顺序：以前装过自启动就接着用那个（重装不该把数据换地方）→ 上面两处里有 settings.json 的、
+# 最近写过东西的那一个 → 都没有（新机器）就用程序旁边的 data。
+# 任务里必须写成完整路径：任务计划启动时的「当前文件夹」和平时手敲时不是一回事
+function Last-Write($d) {
+    (Get-ChildItem -LiteralPath $d -Force | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
+}
+$beside = Join-Path $dir 'data'
+$data = $null; $why = ''; $others = @()
 $old = Get-ScheduledTask -TaskPath $tpath -TaskName 'tec_core' -ErrorAction SilentlyContinue
-if ($old -and $old.Actions[0].Arguments -match '--data\s+"([^"]+)"') { $data = $Matches[1] }
-Write-Host ''
-Write-Host '数据目录：每一炉的记录、配方、设置、账号都存在这里。'
-Write-Host '一直在用的那个目录必须填对，填错了开机会像一台新机器（配方和记录都看不到，东西其实还在原来的目录里）。'
-$typed = Read-Host "直接回车 = $data ；要换就输入完整路径"
-if ($typed.Trim()) { $data = $typed.Trim().Trim('"') }
+if ($old -and $old.Actions[0].Arguments -match '--data\s+"([^"]+)"') { $data = $Matches[1]; $why = '上次装自启动时用的就是它' }
+if (-not $data) {
+    $cands = @($beside, (Join-Path $dir '..\..\data')) |
+        Where-Object { Test-Path -LiteralPath (Join-Path $_ 'settings.json') } |
+        ForEach-Object { (Resolve-Path -LiteralPath $_).Path } | Select-Object -Unique |
+        Sort-Object { Last-Write $_ } -Descending
+    if ($cands) {
+        $cands = @($cands)
+        $data = $cands[0]; $why = '里面有这台设备的设置，而且最近用过'
+        if ($cands.Count -gt 1) { $others = $cands[1..($cands.Count - 1)] }
+    } else {
+        $data = $beside; $why = '没找到用过的数据目录，按新机器放在程序旁边'
+    }
+}
 $data = $data.TrimEnd('\')                 # 结尾的反斜杠后面紧跟引号，会把引号吃掉
-if ($data -notmatch '^[A-Za-z]:\\') { Stop-Here "要写完整路径（比如 D:\TecData），不能写相对路径：$data" }
 New-Item -ItemType Directory -Force -Path $data | Out-Null
 
 # 一直开着的程序：不限运行时间、用电池也照样启动、已经开着就不再开第二个
@@ -82,9 +99,11 @@ Write-Host ''
 Write-Host '装好了。' -ForegroundColor Green
 Write-Host "  登录的账号：$user"
 Write-Host "  程序：      $dir"
-Write-Host "  数据目录：  $data"
+Write-Host "  数据目录：  $data （$why）"
+foreach ($o in $others) { Write-Host "              另外还有一处也有数据，没有用它：$o" -ForegroundColor Yellow }
 Write-Host ''
 Write-Host '下次这个账号登录 Windows 时，控制核心和界面会自己起来。'
 Write-Host '还要做一件事：让 Windows 开机自动登录，不然停在输密码那一屏，程序不会启动。'
 Write-Host '  按 Win+R，输入 netplwiz，去掉「要使用本计算机，用户必须输入用户名和密码」的勾。'
+Write-Host '数据目录不对的话：任务计划程序 → 任务计划程序库 → TEC → tec_core → 属性 → 操作，改 --data 后面的路径。'
 Write-Host '程序换了文件夹要重装一遍（任务里记的是现在这个位置）。取消自启动：双击 uninstall-autostart.bat。'
