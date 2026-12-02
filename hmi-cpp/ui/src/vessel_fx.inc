@@ -1,22 +1,25 @@
-// 釜上的状态（照设计稿「釜体状态表现」来，用户 2026-11-26 定）。这个文件直接嵌在 main.cpp 的 App 里面。
+// 釜上的状态（照设计稿「釜体状态表现」来，用户 2026-11-26 定；釜的画法 2026-12-03 换成统一的釜体样式）。
+// 这个文件直接嵌在 main.cpp 的 App 里面。
 //
-// 一只釜是三层叠出来的：底下是釜体照片，中间一张外圈（升温的橙带 / 降温的青虚线 / 超限的红边），
-// 最上面是搅拌桨。外圈和桨的图都和照片同一个框（设计稿 ui/design/FxMain.dc.html、FxCtl.dc.html 出的
-// fx_*.png），贴在照片同一个位置上就天然对齐 —— 代码里不写釜底的弧度，那条轮廓是从釜体照片上一行一行
-// 量出来的（量法见生成那两张设计稿的脚本）；照片换了，重量一遍就行，不会再对不上。
+// 一只釜是几层叠出来的：底下是釜体（待机的样子，不带桨），上面一张状态层（升温 / 降温 / 超限），
+// 再上面是加料的那一滴，最上面是搅拌桨。各层的图都和釜体同一个框（ui/tools/make_fx.py 出的 fx_*.png），
+// 贴在釜体同一个位置上就天然对齐，代码里不写任何釜的尺寸。
 //
-// 桨为什么要单独一层：原来三片桨是印在照片里的，照片转不动。现在照片里的桨抹掉了，桨另画六帧
-// （三片叶子转 120° 就是一整圈），轮着贴就是在转。
+// 状态层不只是外面那一圈：它把玻璃杯里面整个重画了一遍（夹套的颜色 + 变了色的料液 + 泡在里面的轴和探头），
+// 盖在釜体上。料液要跟着状态变色（用户 2026-12-03 要的），而料液在釜体那张图里，只能这么盖。
+// 所以调状态层的透明度 = 待机的样子和那个状态的样子之间来回过渡，「忽明忽暗」「闪」都是这么做的。
+//
+// 桨为什么要单独一层：桨要转。小四叶斜桨转 90° 就和原来一样，六帧（每帧 15°）轮着贴就是在转。
 //
 // 动起来的几样都是换图或者改透明度，没有逐帧重画：
-//   升温 橙带忽明忽暗 · 降温 青虚线三帧轮着走 · 超限 红边闪 · 读不到 通道号外面的圈黄白交替闪
+//   升温 橙带和暖色料液忽明忽暗、泡三帧往上冒 · 降温 青虚线三帧轮着走 · 超限 红边红液闪 · 读不到 通道号外面的圈黄白交替闪
 struct VesselFx {
-    lv_obj_t* ring = nullptr;      // 外圈
+    lv_obj_t* ring = nullptr;      // 状态层（夹套那一圈 + 变了色的料液）
     lv_obj_t* dose = nullptr;      // 加料：往下滴的那一滴和液面上的涟漪
     lv_obj_t* prop = nullptr;      // 搅拌桨
     lv_obj_t* badge = nullptr;     // 釜盖右上角的通道号
     std::string tag;               // 用哪一套贴图：m = 总览上那只釜的尺寸，c = 设备控制页那只
-    int kind = 0;                  // 外圈画什么：0 不画 1 升温 2 降温 3 超限
+    int kind = 0;                  // 状态层贴哪一种：0 不贴 1 升温 2 降温 3 超限
     int rpm = 0;                   // 搅拌多快：0 = 不转
     bool bflash = false;           // 通道号要不要闪（读不到的时候）
     bool dosing = false;           // 加料泵在不在走
@@ -29,17 +32,17 @@ static std::string fx_img(const std::string& tag, const std::string& what) {
     return "A:assets/img/fx_" + tag + "_" + what + "_" + std::to_string(UI_SCALE) + ".png";
 }
 
-// 页面搭好以后把外圈和桨这两层贴上去。按釜体照片那个元素的位置摆，两张图和照片同框，所以直接同坐标
+// 页面搭好以后把状态层、加料、桨这几层贴上去。按釜体图那个元素的位置摆，几张图和釜体同框，所以直接同坐标
 void attach_fx(Ui& u, const std::string& vid, const std::string& tag, const std::string& bid) {
     lv_obj_t* v = u.box(vid);
     if (!v || vfx.count(v)) return;
     VesselFx& f = vfx[v];
     f.tag = tag;
     f.badge = u.box(bid);
-    ui::mark_on_art(u.label(bid));      // 通道号是写在釜体照片上的，排版自查别报它压住了图
+    ui::mark_on_art(u.label(bid));      // 通道号是写在釜体图上的，排版自查别报它压住了图
     lv_obj_t* par = lv_obj_get_parent(v);
     const int x = lv_obj_get_x(v), y = lv_obj_get_y(v);
-    f.ring = im(par, x, y, fx_img(tag, "heat").c_str());
+    f.ring = im(par, x, y, fx_img(tag, "heat0").c_str());
     f.dose = im(par, x, y, fx_img(tag, "dose0").c_str());
     f.prop = im(par, x, y, fx_img(tag, "stir0").c_str());
     lv_obj_add_flag(f.ring, LV_OBJ_FLAG_HIDDEN);
@@ -65,7 +68,9 @@ void fx_tick() {
         }
         if (f.kind == 1) {
             const int k = f.phase % 16, up = k < 8 ? k : 16 - k;      // 三角波：两秒一个来回
-            lv_obj_set_style_image_opa(f.ring, static_cast<lv_opa_t>(70 + up * 23), 0);
+            lv_obj_set_style_image_opa(f.ring, static_cast<lv_opa_t>(110 + up * 18), 0);
+            const int fr = (f.phase / 3) % 3;                         // 料液里的泡三帧轮着换，看着是在往上冒
+            if (fr != f.at_cool) { lv_image_set_src(f.ring, fx_img(f.tag, "heat" + std::to_string(fr)).c_str()); f.at_cool = fr; }
         } else if (f.kind == 2) {
             const int fr = (f.phase / 2) % 3;                         // 三帧虚线轮着走，看着像在流
             if (fr != f.at_cool) { lv_image_set_src(f.ring, fx_img(f.tag, "cool" + std::to_string(fr)).c_str()); f.at_cool = fr; }
@@ -111,7 +116,7 @@ void vessel_state(Ui& u, const std::string& vid, const std::string& bid, const j
             else {
                 lv_obj_remove_flag(f.ring, LV_OBJ_FLAG_HIDDEN);
                 lv_obj_set_style_image_opa(f.ring, 255, 0);
-                if (kind != 2) lv_image_set_src(f.ring, fx_img(f.tag, kind == 1 ? "heat" : "alarm").c_str());
+                if (kind == 3) lv_image_set_src(f.ring, fx_img(f.tag, "alarm").c_str());      // 升温、降温那两种是几帧轮着贴，fx_tick 里换
             }
         }
         // 搅拌读不到、或者没开，桨就停着。开起来了但这一秒读回来是 0（刚启动）就按设的转速转，

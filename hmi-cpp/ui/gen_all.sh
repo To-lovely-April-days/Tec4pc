@@ -5,6 +5,6 @@
 # 要跑八九分钟。
 set -e
 cd "$(dirname "$0")/.."
-PAGES="Ctl Ctl_2 ChTrend ChTrend_2 Safety Safety_2 Export Export_2 Pid Pid_2 Sys Comm Net CommDlg CommScan CommScanRun CertDlg ExitDlg LangDlg AlarmDlg AlarmListDlg NoLink Login UserMenuDlg Files Main Scheme Trends KeypadDlg TextDlg Seq Seq_2 StepDlg SeqTempPart SeqRefluxPart SeqWaitPart SeqStirPart SeqDosePart SeqPhPart SeqCryPart SeqPausePart SeqEditDlg SignDlg CryViewPart CryEditPart FxMain FxCtl FxIcon"
+PAGES="Ctl Ctl_2 ChTrend ChTrend_2 Safety Safety_2 Export Export_2 Pid Pid_2 Sys Comm Net CommDlg CommScan CommScanRun CertDlg ExitDlg LangDlg AlarmDlg AlarmListDlg NoLink Login UserMenuDlg Files Main Scheme Trends KeypadDlg TextDlg Seq Seq_2 StepDlg SeqTempPart SeqRefluxPart SeqWaitPart SeqStirPart SeqDosePart SeqPhPart SeqCryPart SeqPausePart SeqEditDlg SignDlg CryViewPart CryEditPart FxMain FxCtl FxCtl2 FxIcon"
 python3 ui/tools/gen.py ui/design "$1" 2 $PAGES
 python3 ui/tools/gen.py ui/design "$1" 1 $PAGES > /dev/null
