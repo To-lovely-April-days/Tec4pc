@@ -6,6 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <random>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace tec {
 using nlohmann::json;
@@ -57,6 +62,16 @@ void UserStore::set_hash(User& u, const std::string& password) {
 UserStore::UserStore(const std::string& data_dir) : path_((fs::u8path(data_dir) / "users.json").u8string()) {
     std::ifstream in(fs::u8path(path_));
     const json j = in ? json::parse(in, nullptr, false) : json();
+    // 文件在、可读不出来（写到一半断电之类）：下面会放回出厂管理员并把文件重写。
+    // 重写之前把坏的那份留下来，并且说一声——不然现场只看到「又叫我设密码」，查不出是文件坏了还是数据目录换了
+    if (in && !(j.is_object() && j.contains("users"))) {
+        std::error_code ec;
+        fs::path bad = fs::u8path(path_); bad += ".bad";
+        fs::copy_file(fs::u8path(path_), bad, fs::copy_options::overwrite_existing, ec);
+        std::printf("账号文件读不出来，已放回出厂管理员；坏的那份留在 %s\n", bad.u8string().c_str());
+    } else if (!in) {
+        std::printf("数据目录里没有账号文件（%s），按第一次开机处理：放一个出厂管理员\n", path_.c_str());
+    }
     if (j.is_object() && j.contains("users") && j["users"].is_array()) {
         for (const json& x : j["users"]) {
             if (!x.is_object()) continue;
@@ -88,7 +103,26 @@ bool UserStore::save() const {
     const fs::path p = fs::u8path(path_);
     fs::create_directories(p.parent_path(), ec);
     fs::path tmp = p; tmp += ".tmp";
-    { std::ofstream o(tmp, std::ios::binary); if (!o) return false; o << json{{"users", a}}.dump(2); if (!o) return false; }
+    // 换名之前先让系统把临时文件真写到盘上。不这样的话：换名这件事先记进了盘，里面的字还在内存里排队，
+    // 这时候拔电，开机看到的是一个名字对、内容是空的或半截的 users.json——读不出来就当成「第一次开机」，
+    // 管理员被放回出厂密码、又要人重设一遍（现场 2026-12-02：关机重启之后又叫重设管理员密码）
+    {
+        const std::string text = json{{"users", a}}.dump(2);
+#ifdef _WIN32
+        std::FILE* f = _wfopen(tmp.c_str(), L"wb");
+#else
+        std::FILE* f = std::fopen(tmp.c_str(), "wb");
+#endif
+        if (!f) return false;
+        bool ok = std::fwrite(text.data(), 1, text.size(), f) == text.size() && std::fflush(f) == 0;
+#ifdef _WIN32
+        ok = ok && _commit(_fileno(f)) == 0;
+#else
+        ok = ok && fsync(fileno(f)) == 0;
+#endif
+        std::fclose(f);
+        if (!ok) return false;
+    }
     fs::rename(tmp, p, ec);
     return !ec;
 }

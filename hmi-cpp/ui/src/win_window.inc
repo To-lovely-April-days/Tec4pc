@@ -25,6 +25,17 @@ static void blit(HDC dc, int x1, int y1, int x2, int y2) {
     if (zoom == 100) { BitBlt(dc, ox + x1, oy + y1, x2 - x1 + 1, y2 - y1 + 1, mem, x1, y1, SRCCOPY); return; }
     // 放大时多带上周围两个像素：插值要看邻居，只贴正好那一块的话块和块之间会有缝
     x1 = std::max(0, x1 - 2); y1 = std::max(0, y1 - 2); x2 = std::min(W - 1, x2 + 2); y2 = std::min(H - 1, y2 + 2);
+    // 不是整数倍时，这一块的四条边要落在「放大以后正好是整数个像素」的格子上（150 % 是每 2 个点一格）。
+    // 不对齐的话每一小块各按各的比例拉（宽 7 个点拉成 10 还是 11 个像素，看它碰巧从哪儿起），
+    // 同一处画面这一次和下一次差出一个像素；底下一直在动的地方（釜的动画、跳动的数）就在那儿抖、忽明忽暗——
+    // 开着弹窗时弹窗两边盖着暗色罩子的那两片最显眼（现场 2026-12-02）
+    if (zoom % 100 != 0) {
+        int g = zoom, r = 100;
+        while (r) { const int t = g % r; g = r; r = t; }       // g = zoom 和 100 的最大公约数
+        const int step = 100 / g;
+        x1 -= x1 % step; y1 -= y1 % step;
+        x2 = std::min(W - 1, (x2 / step + 1) * step - 1); y2 = std::min(H - 1, (y2 / step + 1) * step - 1);
+    }
     const int dx1 = x1 * zoom / 100, dy1 = y1 * zoom / 100, dx2 = (x2 + 1) * zoom / 100, dy2 = (y2 + 1) * zoom / 100;
     if (zoom % 100 == 0) SetStretchBltMode(dc, COLORONCOLOR);
     else { SetStretchBltMode(dc, HALFTONE); SetBrushOrgEx(dc, 0, 0, nullptr); }
@@ -63,7 +74,15 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_PAINT: {
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
-        if (ox > 0 || oy > 0) FillRect(dc, &ps.rcPaint, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        // 全屏时画面四周空出来的黑边：只涂边，不碰中间的画面。
+        // 原来是先把整块涂黑再贴画面，系统每叫重画一次，整屏就先黑一下
+        if (ox > 0 || oy > 0) {
+            RECT c; GetClientRect(h, &c);
+            const int iw = W * zoom / 100, ih = H * zoom / 100;
+            const HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+            const RECT bars[4] = {{0, 0, c.right, oy}, {0, oy + ih, c.right, c.bottom}, {0, oy, ox, oy + ih}, {ox + iw, oy, c.right, oy + ih}};
+            for (const RECT& b : bars) if (b.right > b.left && b.bottom > b.top) FillRect(dc, &b, black);
+        }
         if (mem) blit(dc, 0, 0, W - 1, H - 1);
         EndPaint(h, &ps);
         return 0;
