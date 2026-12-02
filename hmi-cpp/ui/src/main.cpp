@@ -709,11 +709,8 @@ struct App {
         u.set_text_color("ctl.stir.status2", stir_ok ? 0x8792A0 : 0xD64545);
     }
 
-    // 把最近一次的状态刷到当前这一页上。只改有名字的文字；没变的不动
-    void refresh() {
-        auto it = pages.find(cur);
-        if (it == pages.end() || !it->second.ui) return;
-        Ui& u = *it->second.ui;
+    // 顶栏：时间、右上角的人、冷却水、PC 控制中、报警数、两个通道键。每一页的顶栏都一样，登录页也用这一条
+    void refresh_top(Ui& u) {
         const std::time_t now = std::time(nullptr);
         std::tm tm{};
 #ifdef _WIN32
@@ -724,14 +721,7 @@ struct App {
         char b[32];
         std::strftime(b, sizeof b, "%H:%M", &tm); u.set_text("top.clock", b);
         std::strftime(b, sizeof b, "%Y.%m.%d", &tm); u.set_text("top.date", b);
-        // 还没拿到过状态：页面上那些数字是设计稿里的样例值（65.0、结晶工艺-0824 之类），不是真的。
-        // 盖一层半透明的白，一眼看出「这不是实时数据」——顶栏那句红字容易被忽略，而面板在 PC 上是看远处机器的，
-        // 把样例值当读数会出事
-        if (!st.is_object() || !st.contains("ch")) { nolink_show(); return; }
-        nolink_hide();
-        // 要登录而没人登录（或者正在换人、正在改初始密码）：整屏换成登录页。报警弹窗照样要弹，所以先把它那一下做了
-        if (login_needed()) { alarm_refresh(); login_show(); return; }
-        login_hide();
+        if (!st.is_object() || !st.contains("ch")) return;
         // 右上角：登录着谁；选了「只查看」写「未登录」（点它回登录页）；这台设备不用登录就空着
         {
             const json usr = login_user();
@@ -754,7 +744,6 @@ struct App {
             const json& pc = st["pc"];
             u.show("top.pc", pc.is_object() && pc.value("control", false));
         }
-        alarm_refresh();
         const int na = st.value("alarms_unacked", 0);
         u.set_text("top.alarms", std::to_string(na));
         u.show("top.alarms", na > 0);
@@ -779,6 +768,24 @@ struct App {
                                           : ui::tr(qs == "paused" ? "已暂停" : qs == "waiting_confirm" ? "等待确认" : tuning ? "自整定中" : run ? "控温中" : "待机"));
             if (lv_obj_t* d = u.box(k + ".dot")) if (u.changed(k + ".dot", run || tuning)) bg(d, (run || tuning) ? 0x00B368 : 0xB8C4D0, 255);
         }
+    }
+
+    // 把最近一次的状态刷到当前这一页上。只改有名字的文字；没变的不动
+    void refresh() {
+        auto it = pages.find(cur);
+        if (it == pages.end() || !it->second.ui) return;
+        Ui& u = *it->second.ui;
+        refresh_top(u);
+        // 还没拿到过状态：页面上那些数字是设计稿里的样例值（65.0、结晶工艺-0824 之类），不是真的。
+        // 盖一层半透明的白，一眼看出「这不是实时数据」——顶栏那句红字容易被忽略，而面板在 PC 上是看远处机器的，
+        // 把样例值当读数会出事
+        if (!st.is_object() || !st.contains("ch")) { nolink_show(); return; }
+        nolink_hide();
+        // 要登录而没人登录（或者正在换人、正在改初始密码）：整屏换成登录页。报警弹窗照样要弹，所以先把它那一下做了
+        if (login_needed()) { alarm_refresh(); login_show(); return; }
+        login_hide();
+        alarm_refresh();
+        const bool offline = !st.value("offline", std::string()).empty();
         if (tds.open) tune_dlg_refresh();
         if (cur == "Main") { refresh_main(u); return; }
         if (cur == "Files") { refresh_lib(u); return; }

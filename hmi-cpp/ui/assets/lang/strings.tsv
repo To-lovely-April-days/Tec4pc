@@ -336,18 +336,25 @@ Tr 超过上限 180.0 ℃（实测 180.6 ℃）	Tr above the 180.0 ℃ limit (me
 机器上的控制核心（tec_core）是不是在运行	Check whether the control core (tec_core) is running on this machine						
 地址和端口对不对，网络通不通	Check the address and port, and that the network is up						
 正在自动重试 · · ·	Retrying · · ·						
-上海霍桐实验仪器	上海霍桐实验仪器						
+运行中 · 4 / 6	Running · 4 / 6						
+未登录	Guest						
+冷却结晶-批次A12	Cooling crystallization A12						
+程序模式 · 步骤 4 / 6	Program mode · step 4 / 6						
+Tr 釜内	Tr reactor						
+SP 设定	SP setpoint						
+Tj 夹套	Tj jacket						
+登录以后才能操作	Sign in to operate						
+恒温溶解	Isothermal dissolution						
+手动模式 · 釜内控温	Manual mode · reactor control						
 合成工作站	Synthesis workstation						
-有 1 条报警还没确认	1 unacknowledged alarm						
 登录	Sign in						
-登录之后的每一步操作都记在这个账号名下	Everything you do after signing in is logged under this account						
+登录之后的每一步操作都记在这个账号名下	Your actions are logged under this account						
 账号	Account						
 点这里输入账号	Tap to enter account						
 密码	Password						
 点这里输入密码	Tap to enter password						
-账号或密码不对，还能试 3 次	Wrong account or password, 3 tries left						
 不登录，只查看	View only						
-能看，不能操作	Read-only						
+只查看：能看曲线和记录、确认报警；不能开始、停止、改参数	View only: see data, acknowledge alarms						
 张伟	张伟						
 操作员 · 13:12 登录	Operator · since 13:12						
 锁屏	Lock						
@@ -388,7 +395,6 @@ Tr 超过上限 180.0 ℃（实测 180.6 ℃）	Tr above the 180.0 ℃ limit (me
 曲线总览	Trend overview						
 程序模式 · 釜内控温	Program mode · reactor control						
 步骤 3 / 5 · 剩余 00:57:00	Step 3 / 5 · 00:57:00 left						
-Tj 夹套	Tj jacket						
 R 搅拌	R stir						
 加料	Dosing						
 Tc 冷媒	Tc coolant						
@@ -757,6 +763,8 @@ Tr 探头	Tr probe
 正在改成自动获取地址…	Switching to an automatic address…						
 正在设置网口地址…	Setting the port address…						
 上一件还没开始做完	The last one has not finished yet						
+这台电脑连着输错管理员密码太多次，{0} 分钟后再试	Too many wrong administrator passwords from this computer; try again in {0} min						
+管理员的账号或密码不对	Wrong administrator account or password						
 登录、注销只在触摸屏上做	Sign-in is only done on the touch panel						
 登录没成功：输的账号是「	Sign-in failed: account entered was 「						
 连着输错太多次，{0} 分钟后再试	Too many wrong attempts. Try again in {0} min						
@@ -768,7 +776,7 @@ Tr 探头	Tr probe
 原来的密码不对，还能试 {0} 次	Current password is wrong, {0} tries left						
 新密码不能和原来的一样	The new password must differ from the current one						
 改了自己的密码	Changed own password						
-管理员的账号或密码不对	Wrong administrator account or password						
+PC 管账号时管理员密码没对上：输的账号是「	Administrator password mismatch while the PC managed accounts: account entered was 「						
 新建账号「	New account 「						
 没有这个账号	No such account						
 重置了「	Reset password of 「						
@@ -915,19 +923,28 @@ Tr 探头	Tr probe
 管理员	Administrator						
 只读	Read-only						
 操作员	Operator						
-运行中 · {0} / {1}	Running · {0} / {1}						
+手动运行	Manual run						
+未在运行	Not running						
+PID 自整定	PID Auto-tune						
+夹套控温 Tj	Jacket control Tj						
+程序模式	Program mode						
+步骤 {0} / {1}	Step {0} / {1}						
+手动模式	Manual mode						
 已暂停	Paused						
 等待确认	Waiting for confirmation						
 自整定中	Auto-tuning						
-有 {0} 条报警还没确认	{0} unacknowledged alarm(s)						
 先改掉初始密码	Change the initial password						
 新密码	New password						
 再输一遍	Repeat						
 改完才能操作。至少 6 位，字母数字都行	Required before operating. At least 6 characters						
+下一个人登录以后，之后的操作记在他的名下	Actions after this are logged under the new person						
 点这里输入新密码	Tap to enter new password						
 点这里再输一遍	Tap to repeat it						
 改密码并进入	Change and enter						
 不换了，回去	Cancel						
+先不改，退出	Not now, sign out						
+回去接着用，原来的人还登录着	Go back; the current person stays signed in						
+退出以后能看，不能操作；下次登录还要先改	You can view, not operate; change it next time						
 {0} 登录	since {0}						
 原来的密码	Current password						
 新密码（至少 6 位）	New password (6+ characters)						
@@ -1210,15 +1227,8 @@ pH 电极测、调节泵加，把 pH 维持在目标附近；走满维持时长�
 通道 {0} · 目标 Tr	Channel {0} · target Tr						
 通道 {0} · 搅拌转速	Channel {0} · Stir speed						
 先点「编辑曲线」加几段	Tap Edit profile to add segments first						
-手动运行	Manual run						
-未在运行	Not running						
-PID 自整定	PID Auto-tune						
-夹套控温 Tj	Jacket control Tj						
-程序模式	Program mode						
-手动模式	Manual mode						
 已暂停，控温停着	Paused — control stopped						
 等待确认后继续	Acknowledge to continue						
-步骤 {0} / {1}	Step {0} / {1}						
 加热中	Heating						
 制冷中	Cooling						
 保温中	Holding						
@@ -1227,12 +1237,12 @@ PID 自整定	PID Auto-tune
 搅拌没有连上：在设置 → 通信里配好搅拌电机的串口	Stirrer not connected — set its port under Settings → Communication						
 桨式 · 50–1000 rpm　·　实测 {0} rpm · 电流 {1} A	Paddle · 50–1000 rpm　·　measured {0} rpm · current {1} A						
 桨式 · 50–1000 rpm　·　搅拌没有连上	Paddle · 50–1000 rpm　·　stirrer not connected						
-未登录	Guest						
 设备未连接	No device						
 冷却水已关	Water off						
 电脑断开 · {0}	PC disconnected · {0}						
 已回安全温度	At safe temperature						
 Helm 控制中	Controlled by Helm						
+运行中 · {0} / {1}	Running · {0} / {1}						
 Helm 控制	Helm control						
 程序控制	Program						
 手动控制	Manual						
@@ -1256,6 +1266,11 @@ Helm 控制	Helm control
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 上海霍桐实验仪器	上海霍桐实验仪器						
+# 有 1 条报警还没确认	1 unacknowledged alarm						
+# 账号或密码不对，还能试 3 次	Wrong account or password, 3 tries left						
+# 能看，不能操作	Read-only						
+# 有 {0} 条报警还没确认	{0} unacknowledged alarm(s)						
 # 结晶工作站	Crystallization station						
 # 序列已经开始，不能增改	The sequence has started and cannot be edited						
 # 安全联锁：冷水机通讯中断，已停止制冷	Interlock: chiller comms lost, cooling stopped						

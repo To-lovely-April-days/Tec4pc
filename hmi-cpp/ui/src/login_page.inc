@@ -3,8 +3,8 @@
 // 为什么要登录：事件日志里「谁做的」要答得出人名（用户 2026-12-01，完整的实验记录要这个）。
 // 账号只在 PC 工作站上建和管，屏上只有这四件事：登录、锁屏、换人、改自己的密码。
 //
-// 版面是用户看了十一版以后定的（K 版）：整页一个底色，左边两只釜和通道的情况，右边只有账号、密码两格，
-// 点一下弹文字键盘自己输——**不把账号列出来给人挑**（用户原话）。
+// 版面：2026-12-02 用户从 A/B/C/D 四个方案里选了 A——和主界面一体：顶栏照总览页（去掉导航键），左边两张只读的通道卡，
+// 右边一栏登录，只有账号、密码两格，点一下弹文字键盘自己输——**不把账号列出来给人挑**（用户 12-01 原话）。
 // 登录页是整屏的一页（和「未连上控制核心」那一屏一样的做法），不是蒙在页面上的一层：
 // 没登录的人不该隔着一层纱看见底下的按钮。报警弹窗在更上面一层，锁着屏照样弹得出来。
 //
@@ -57,40 +57,50 @@ void login_show() {
     Ui& u = *loginpg.ui;
     if (lgv.dev.empty()) { const json i = ask({{"cmd", "sys.info"}}); if (i.value("ok", false)) lgv.dev = i.value("name", std::string()); }
     if (!lgv.dev.empty()) u.set_text_raw("lg.dev", lgv.dev);
-    const std::time_t now = std::time(nullptr); std::tm tm{};
-#ifdef _WIN32
-    localtime_s(&tm, &now);
-#else
-    localtime_r(&now, &tm);
-#endif
-    char b[32];
-    std::strftime(b, sizeof b, "%H:%M", &tm); u.set_text("lg.clock", b);
-    std::strftime(b, sizeof b, "%Y.%m.%d", &tm); u.set_text("lg.date", b);
-    // 左边：两个通道现在怎么样。跑着的那只釜是彩色的，没在跑的灰下去（和总览页同一个规矩）
+    refresh_top(u);         // 顶栏和总览页的一样：时间、冷却水、报警数、两个通道键，右上角「未登录」
+    // 左边：两张只读的通道卡，数和总览页同一个算法。跑着的那只釜是彩色的，没在跑的灰下去（和总览页同一个规矩）
     const bool offline = !st.value("offline", std::string()).empty();
     for (int n = 1; n <= 2; n++) {
         const json& c = st["ch"][n - 1];
         const std::string k = "lg.c" + std::to_string(n);
-        const bool on = c.value("running", false) || c.value("tuning", false);
+        const bool run = c.value("running", false), tuning = c.value("tuning", false);
         const json& q = c["seq"];
-        const std::string qs = q.value("state", "idle");
+        const std::string qs = q.value("state", "idle"), cmode = c.value("mode", "off");
+        const bool seq_on = qs == "running" || qs == "waiting_confirm" || qs == "paused";
+        const bool on = run || tuning;
+        const std::string name = c.contains("run") && c["run"].is_string() ? c["run"].get<std::string>() : "";
+        u.set_text(k + ".name", !name.empty() ? name : (on || seq_on) ? "手动运行" : "未在运行");
+        u.set_text_color(k + ".name", (on || seq_on) ? 0x00559C : 0x8792A0);        // 没在跑：「未在运行」灰着，不和程序名一个颜色
+        const char* mname = cmode == "tuning" ? "PID 自整定" : cmode == "reactor" ? "釜内控温 Tr" : cmode == "jacket" ? "夹套控温 Tj" : cmode == "reflux" ? "蒸回流" : cmode == "crystal" ? "结晶" : "未控温";
+        u.set_text_raw(k + ".mode", seq_on ? ui::fmt("{0} · {1}", {ui::tr("程序模式"), ui::fmt("步骤 {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))})})
+                                           : ui::fmt("{0} · {1}", {ui::tr("手动模式"), ui::tr(mname)}));
         const json& t = c["tr"].is_number() ? c["tr"] : c["tj"];
         u.set_text(k + ".temp", t.is_number() && !offline ? f1(t.get<double>()) : "—");
-        u.set_text_raw(k + ".state", qs == "running" ? ui::fmt("运行中 · {0} / {1}", {std::to_string(q.value("index", 0) + 1), std::to_string(q.value("count", 0))})
-                                      : ui::tr(qs == "paused" ? "已暂停" : qs == "waiting_confirm" ? "等待确认" : c.value("tuning", false) ? "自整定中" : on ? "控温中" : "待机"));
-        if (lv_obj_t* d = u.box(k + ".dot")) if (u.changed(k + ".dot", on)) bg(d, on ? 0x00B368 : 0xA9B4C0, 255);
-        u.show("lg.v" + std::to_string(n), on); u.show("lg.v" + std::to_string(n) + "g", !on);
+        u.set_text(k + ".sp", run ? f1(c.value("sp", 0.0)) : f1(pending_sp[n - 1]));
+        u.set_text_raw(k + ".state", qs == "running" ? ui::tr("运行中")
+                                      : ui::tr(qs == "paused" ? "已暂停" : qs == "waiting_confirm" ? "等待确认" : tuning ? "自整定中" : on ? "控温中" : "待机"));
+        for (const char* d : {".dot", ".sdot"})
+            if (lv_obj_t* o = u.box(k + d)) if (u.changed(k + d, on)) bg(o, on ? 0x00B368 : 0xA9B4C0, 255);
+        u.set_text(k + ".tj", c["tj"].is_number() && !offline ? f1(c["tj"].get<double>()) : "—");
+        u.set_text(k + ".ph", c["ph"].is_number() ? f2(c["ph"].get<double>()) : "—");
+        const bool stir_ok = c["stir"].value("ok", false);
+        u.set_text(k + ".rpm", stir_ok ? f0(c["stir"].value("rpm", 0.0)) : "—");
+        // 待机的那只釜换成灰的那张（设计稿 FxIcon 里的 fx.lgidle）。两张不能都摆在登录页的设计稿上：
+        // 同一个位置叠着两张图，生成器整页拍一张再裁，会拍成一张
+        const std::string vk = "lg.v" + std::to_string(n);
+        if (lv_obj_t* v = u.box(vk)) if (u.changed(vk, on)) {
+            static std::string colour[2];      // 设计稿生成出来的那张彩色图的路径，第一次换图前记下来
+            if (colour[n - 1].empty()) if (const void* s0 = lv_image_get_src(v)) colour[n - 1] = static_cast<const char*>(s0);
+            lv_image_set_src(v, on ? colour[n - 1].c_str() : UI_SCALE == 2 ? "A:assets/img/fx_lgidle_2.png" : "A:assets/img/fx_lgidle_1.png");
+        }
     }
-    const int na = st.value("alarms_unacked", 0);
-    u.show("lg.alarm", na > 0);
-    if (na > 0) u.set_text_raw("lg.alarm.t", ui::fmt("有 {0} 条报警还没确认", {std::to_string(na)}));
 
     // 右边：平常是账号 + 密码；账号要求先改密码时，同一张卡改成「新密码 + 再输一遍」
     const bool change = login_must_change();
     u.set_text("lg.title", change ? "先改掉初始密码" : lgv.switching ? "换人" : "登录");
     u.set_text("lg.acc.l", change ? "新密码" : "账号");
     u.set_text("lg.pw.l", change ? "再输一遍" : "密码");
-    u.set_text("lg.sub", change ? "改完才能操作。至少 6 位，字母数字都行" : "登录之后的每一步操作都记在这个账号名下");
+    u.set_text("lg.sub", change ? "改完才能操作。至少 6 位，字母数字都行" : lgv.switching ? "下一个人登录以后，之后的操作记在他的名下" : "登录之后的每一步操作都记在这个账号名下");
     auto dots = [](const std::string& s) { std::string d; for (size_t i = 0, n = utf8_count(s); i < n; i++) d += "●"; return d; };
     const std::string a_text = change ? dots(lgv.id) : lgv.id, p_text = dots(lgv.pw);
     u.set_text_raw("lg.acc", a_text.empty() ? ui::tr(change ? "点这里输入新密码" : "点这里输入账号") : a_text);
@@ -98,10 +108,10 @@ void login_show() {
     u.set_text_color("lg.acc", a_text.empty() ? 0xA9B4C0 : 0x1F2A35);
     u.set_text_color("lg.pw", p_text.empty() ? 0xA9B4C0 : 0x1F2A35);
     u.set_text_raw("lg.err", lgv.err);
-    const bool ready = !lgv.id.empty() && !lgv.pw.empty();
-    if (lv_obj_t* go = u.box("lg.go")) if (u.changed("lg.go", ready)) bg(go, ready ? 0x00559C : 0xB9C8DA, 255);
     u.set_text("lg.go", change ? "改密码并进入" : "登录");
-    u.set_text("lg.view", lgv.switching ? "不换了，回去" : "不登录，只查看");
+    // 底下那个键：换人时是「不换了」；改初始密码时点了是退出去（不改就不能操作），所以写明「退出」
+    u.set_text("lg.view", lgv.switching ? "不换了，回去" : change ? "先不改，退出" : "不登录，只查看");
+    u.set_text("lg.note", lgv.switching ? "回去接着用，原来的人还登录着" : change ? "退出以后能看，不能操作；下次登录还要先改" : "只查看：能看曲线和记录、确认报警；不能开始、停止、改参数");
 }
 
 void login_hide() {
@@ -200,7 +210,9 @@ bool login_action(const std::string& a) {
         return true;
     }
     if (a == "login:go") {
-        if (lgv.id.empty() || lgv.pw.empty()) return true;           // 灰着的时候点了不算
+        // 「登录」键一直是蓝的（灰着的键在触摸屏上像坏了）：哪一格还空着，点它就弹那一格的键盘
+        if (lgv.id.empty()) return login_action("login:acc");
+        if (lgv.pw.empty()) return login_action("login:pw");
         if (change) {
             if (lgv.id != lgv.pw) { lgv.err = ui::tr("两遍输的不一样"); lgv.pw.clear(); refresh(); return true; }
             const json r = ask({{"cmd", "auth.passwd"}, {"old", lgv.old}, {"new", lgv.id}});
