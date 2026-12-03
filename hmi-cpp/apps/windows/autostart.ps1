@@ -10,12 +10,19 @@
 # 为什么是「登录时」不是「开机时」：界面要画在登录以后的桌面上，没人登录时没有桌面可画。
 # 所以无人值守的机器还要把 Windows 设成自动登录（装完会提醒）。
 #
+# 界面怎么起（用户 2026-12-03 定的）：把它设成这个账号的「系统外壳」——登录以后 Windows 本来要先起
+# 资源管理器（桌面、任务栏都是它画的），改成直接起 tec_hmi。这样登录完第一眼就是界面，不露桌面，
+# 也不用等桌面加载完任务计划才轮到它（原来还特意晚 10 秒）。只改这一个账号，别的账号登录还是普通桌面。
+# 代价是这个账号没有桌面：所以界面带着 --shell 起，它退出（或者起不来）的时候自己把桌面带起来。
+# 想照老办法（留着桌面，界面由任务计划带起来）就加 -Desktop：
+#     powershell -ExecutionPolicy Bypass -File autostart.ps1 -Desktop
+#
 # 这里只管「开机起来」，不管「崩了再拉起来」：核心自己会退（系统设置页的「退出」、通信设置页改完
 # 串口的「重启控制核心」——后者是它自己先开一个新的再退）。外面再套一个守着它的，分不清是崩了还是
 # 人让它退的，会和这两个键打架。要做得让核心自己说清楚「这次是不是故意退的」，那是程序里的事。
 #
 # 文件要存成带 BOM 的 UTF-8：Windows 自带的 PowerShell 5.1 读不带 BOM 的脚本按系统代码页读，中文会乱。
-param([switch]$Remove)
+param([switch]$Remove, [switch]$Desktop)
 $ErrorActionPreference = 'Stop'
 
 $dir   = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -24,7 +31,24 @@ $names = 'tec_core', 'tec_hmi'
 
 function Stop-Here($msg) { Write-Host $msg -ForegroundColor Red; exit 1 }
 
+# 「登录后起哪个程序当外壳」记在那个账号自己的注册表里。脚本是提了权限跑的，「当前用户」不一定是
+# 坐在机器前的那个人（见下面 $user 的说明），所以按账号的 SID 去找他那一份，不用 HKCU
+function Shell-Key($account) {
+    $sid = (New-Object Security.Principal.NTAccount($account)).Translate([Security.Principal.SecurityIdentifier]).Value
+    "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows NT\CurrentVersion\Winlogon"
+}
+# 把外壳还成 Windows 原来的（这一项删掉就是用全机缺省的资源管理器）。只删我们写的，别人设的不碰
+function Restore-Shell($account) {
+    $k = Shell-Key $account
+    $v = (Get-ItemProperty -Path $k -Name Shell -ErrorAction SilentlyContinue).Shell
+    if ($v -and $v -match 'tec_hmi') { Remove-ItemProperty -Path $k -Name Shell; return $true }
+    return $false
+}
+
 if ($Remove) {
+    $who = (Get-CimInstance Win32_ComputerSystem).UserName
+    if (-not $who) { $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
+    if (Restore-Shell $who) { Write-Host "已把 $who 的桌面还回来（下次登录是普通的 Windows 桌面）" }
     foreach ($n in $names) {
         if (Get-ScheduledTask -TaskPath $tpath -TaskName $n -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskPath $tpath -TaskName $n -Confirm:$false
@@ -96,12 +120,22 @@ $t = New-ScheduledTaskTrigger -AtLogOn -User $user
 $p = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
 Register-ScheduledTask -TaskPath $tpath -TaskName 'tec_core' -Action $a -Trigger $t -Principal $p -Settings $settings -Force | Out-Null
 
-# 界面：普通权限，晚 10 秒（等核心把端口开好；没等到也不要紧，界面连不上会自己接着连）
-$a = New-ScheduledTaskAction -Execute $hmi -Argument '--fullscreen' -WorkingDirectory $dir
-$t = New-ScheduledTaskTrigger -AtLogOn -User $user
-$t.Delay = 'PT10S'
-$p = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskPath $tpath -TaskName 'tec_hmi' -Action $a -Trigger $t -Principal $p -Settings $settings -Force | Out-Null
+if ($Desktop) {
+    # 老办法：留着桌面，界面由任务计划带起来。不再晚 10 秒——界面现在自己有启动画面，核心没好就放着动画等
+    Restore-Shell $user | Out-Null
+    $a = New-ScheduledTaskAction -Execute $hmi -Argument '--fullscreen' -WorkingDirectory $dir
+    $t = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $p = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskPath $tpath -TaskName 'tec_hmi' -Action $a -Trigger $t -Principal $p -Settings $settings -Force | Out-Null
+} else {
+    # 界面当外壳。以前装过任务计划那一种的，把那个任务去掉，不然登录后会起两个界面
+    $k = Shell-Key $user
+    if (-not (Test-Path -LiteralPath $k)) { Stop-Here "找不到 $user 的注册表（这个账号要正登录着才能装）。" }
+    Set-ItemProperty -Path $k -Name Shell -Value "`"$hmi`" --fullscreen --shell"
+    if (Get-ScheduledTask -TaskPath $tpath -TaskName 'tec_hmi' -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskPath $tpath -TaskName 'tec_hmi' -Confirm:$false
+    }
+}
 
 Write-Host ''
 Write-Host '装好了。' -ForegroundColor Green
@@ -110,7 +144,14 @@ Write-Host "  程序：      $dir"
 Write-Host "  数据目录：  $data （$why）"
 foreach ($o in $others) { Write-Host "              另外还有一处也有数据，没有用它：$o" -ForegroundColor Yellow }
 Write-Host ''
-Write-Host '下次这个账号登录 Windows 时，控制核心和界面会自己起来。'
+if ($Desktop) {
+    Write-Host '下次这个账号登录 Windows 时，控制核心和界面会自己起来（先出桌面，再出界面）。'
+} else {
+    Write-Host '下次这个账号登录 Windows 时直接进界面，不出桌面；控制核心在后面自己起来。'
+    Write-Host '要用桌面：在界面的 设置 → 退出 里退出界面，桌面会自己出来。' -ForegroundColor Yellow
+    Write-Host '万一登录后是黑屏（界面没起来）：按 Ctrl+Alt+Del → 任务管理器 → 文件 → 运行新任务，' -ForegroundColor Yellow
+    Write-Host "  输入 explorer 回车把桌面叫出来，再双击 uninstall-autostart.bat 取消。" -ForegroundColor Yellow
+}
 Write-Host '还要做一件事：让 Windows 开机自动登录，不然停在输密码那一屏，程序不会启动。'
 Write-Host '  按 Win+R，输入 netplwiz，去掉「要使用本计算机，用户必须输入用户名和密码」的勾。'
 Write-Host '数据目录不对的话：任务计划程序 → 任务计划程序库 → TEC → tec_core → 属性 → 操作，改 --data 后面的路径。'

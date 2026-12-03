@@ -1094,6 +1094,14 @@ TEC_API void tec_hmi_shutdown(void) {
 
 #ifndef TEC_HMI_LIB
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    // --shell：我们就是这个账号的系统外壳（apps/windows/autostart.ps1 装的），登录后没有桌面。
+    // 所以不管从哪条路退出——设置页点了「退出」、窗口被关、少了字体图片根本起不来——都要把桌面带起来，
+    // 不然屏幕是黑的，来维护的人什么都干不了。放在最前面、用析构来做，就是为了哪条 return 都漏不掉
+    //（崩溃管不到：那种情况按 Ctrl+Alt+Del 开任务管理器，运行 explorer）
+    struct DesktopOnExit { bool on = false; ~DesktopOnExit() { if (on) win::start_desktop(); } } desk;
+    for (int i = 1; i < argc; i++) if (std::string(argv[i]) == "--shell") desk.on = true;
+#endif
     // 字体和图片在哪：从程序自己旁边往上找带 assets 的那一层。从别的目录启动（开机自启、双击快捷方式）
     // 当前目录是不对的，所以不靠当前目录，直接把找到的路径告诉界面
     {
@@ -1153,6 +1161,7 @@ int main(int argc, char** argv) {
         else if (a == "--zoom" && i + 1 < argc) zoom = std::atoi(argv[++i]);
         else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--frame") frame = true;
+        else if (a == "--shell") {}                  // 在 main 最前面已经看过了（见 desk）
         else if (a == "--boot") boot_it = true;      // 自查用：带着 --shot / --page 也放开机启动画面
         else if (a == "--1x") only_1x = true;
         else if (a == "--lint") lint_it = true;      // 排版自查：把这一页上所有的字量一遍（见 ui/src/lint.inc）
@@ -1175,7 +1184,7 @@ int main(int argc, char** argv) {
     // Windows 上真正开窗口（见 win_window.inc）。带 --shot 时不开，走不开窗口、只出图的那一套（自查用）
     if (shot.empty() && fit_file.empty()) {
 #if UI_SCALE == 1
-        if (!only_1x && zoom == 0 && win::hand_over_to_2x(fullscreen)) return 0;       // 屏幕够大：交给按 2 倍画的那一份
+        if (!only_1x && zoom == 0 && win::hand_over_to_2x(fullscreen)) { desk.on = false; return 0; }       // 屏幕够大：交给按 2 倍画的那一份（--shell 原样带过去了，桌面由它退出时叫）
 #endif
         if (!win::open(zoom, fullscreen, frame)) { std::fprintf(stderr, "窗口开不出来\n"); return 1; }
         windowed = true;

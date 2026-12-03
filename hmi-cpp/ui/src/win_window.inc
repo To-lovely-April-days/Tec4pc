@@ -149,6 +149,33 @@ static bool hand_over_to_2x(bool fullscreen) {
 }
 #endif
 
+// 把 Windows 的桌面叫出来。只在界面被设成「系统外壳」时用（带 --shell 启动，见 apps/windows/autostart.ps1）：
+// 那种装法登录后没有桌面，界面一退屏幕就是黑的，要维护的人什么都干不了。
+//
+// 不能只是启动一下 explorer.exe：注册表里写着「这个账号的外壳是 tec_hmi」的时候，资源管理器认为自己不是外壳，
+// 只开一个文件夹窗口，不画桌面和任务栏。所以先把那一项临时改成 explorer.exe，等它起来、看过那一项了，再改回去
+//（改回去是为了下次登录还是直接进界面）。等的这几秒里要是进程被杀了，那一项就停在 explorer.exe 上：
+// 下次登录是普通桌面，重新双击一次 install-autostart.bat 就恢复。
+// 这一段还没在 Windows 上实际跑过。
+static void start_desktop() {
+    const wchar_t* key = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+    HKEY h = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, key, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &h) != ERROR_SUCCESS) h = nullptr;
+    wchar_t old[1024]; DWORD n = sizeof old, type = 0;
+    const bool had = h && RegQueryValueExW(h, L"Shell", nullptr, &type, reinterpret_cast<BYTE*>(old), &n) == ERROR_SUCCESS && type == REG_SZ;
+    const wchar_t ex[] = L"explorer.exe";
+    if (had) RegSetValueExW(h, L"Shell", 0, REG_SZ, reinterpret_cast<const BYTE*>(ex), sizeof ex);
+    wchar_t cmd[] = L"explorer.exe";
+    STARTUPINFOW si{}; si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    if (had) {
+        Sleep(5000);
+        RegSetValueExW(h, L"Shell", 0, REG_SZ, reinterpret_cast<const BYTE*>(old), n);
+    }
+    if (h) RegCloseKey(h);
+}
+
 // 开窗口。want_zoom：0 = 自己定（窗口时 100 %，全屏时放大到屏幕放得下的最大）；frame：要不要系统的标题栏和边框
 static bool open(int want_zoom, bool fullscreen, bool frame) {
     own_dpi();
