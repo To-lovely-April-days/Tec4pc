@@ -45,7 +45,12 @@ void boot_start() {
         if (!boot.scr) return;
     }
     Ui& u = *boot.ui;
+    // 动之前先在内存里把这一屏整个画一遍（这会儿还是设计稿上全部落定的样子）。
+    // 字形和 logo 那张图都是头一次画到才现算、现解码的：不先画这一遍，每个字头一回掉进屏幕、logo 弹出来的那一下
+    // 都要卡一卡，看着一顿一顿的（用户 2026-12-03 在真机上看到的）
+    if (lv_draw_buf_t* shot = lv_snapshot_take(boot.scr, LV_COLOR_FORMAT_XRGB8888)) lv_draw_buf_destroy(shot);
     lv_screen_load(boot.scr);
+    boot_pace(true);
     boot_on = true;
     boot_t0 = std::chrono::steady_clock::now();
 
@@ -133,6 +138,19 @@ void boot_start() {
     lv_anim_start(&a);
 }
 
+// 这一屏挂着的时候画得密一点：平时一秒画 30 回（LV_DEF_REFR_PERIOD = 33 ms），页面上只有数字在跳，够了；
+// 可字往下掉是整段连续的动作，30 回看得出一格一格的。挂着时改成 60 回，离开时改回去（平时不白费那一倍的力气）
+void boot_pace(bool fast) {
+    const uint32_t ms = fast ? 16 : LV_DEF_REFR_PERIOD;
+    if (lv_display_t* d = lv_display_get_default()) if (lv_timer_t* t = lv_display_get_refr_timer(d)) lv_timer_set_period(t, ms);
+    if (lv_timer_t* t = lv_anim_get_timer()) lv_timer_set_period(t, ms);
+}
+
+// 字还在掉、logo 还没出齐的那一段：主循环这时候不去问核心（见 main() 里 poll 那一行）
+bool boot_intro() const {
+    return boot_on && std::chrono::steady_clock::now() - boot_t0 < std::chrono::milliseconds(kBootNameEnd + 900);
+}
+
 // 每次刷新问一下：这一屏还要不要接着挂。have = 已经拿到核心的状态了
 bool boot_hold(bool have) const {
     const long ms = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - boot_t0).count());
@@ -142,6 +160,7 @@ bool boot_hold(bool have) const {
 // 离开这一屏：回到原来该显示的那一页，这一屏删掉（只用这一次，不留着占内存）
 void boot_end() {
     boot_on = false;
+    boot_pace(false);
     auto it = pages.find(cur);
     if (it != pages.end() && it->second.scr) lv_screen_load(it->second.scr);
     if (boot.scr) {

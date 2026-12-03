@@ -1300,7 +1300,9 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
         if (windowed && !win::pump()) return 0;        // 窗口被关掉了
 #endif
-        if (now - last_poll >= std::chrono::milliseconds(500)) { last_poll = now; app.poll(); }
+        // 启动画面上字还在掉的那三秒不问核心：问一次要等它答话，核心自己也正忙着开机，等的那一下动画就顿住了。
+        // 晚三秒知道「连上了」不耽误事——动画本来就要放完才进界面
+        if (now - last_poll >= std::chrono::milliseconds(500) && !app.boot_intro()) { last_poll = now; app.poll(); }
         app.sign_tick();             // 自己消失的那种提示：到点就收
         app.trend_gesture();         // 两指缩放 / 单指拖：每一圈都看一眼手指（见 trend_page.inc）
         const uint32_t wait = lv_timer_handler();
