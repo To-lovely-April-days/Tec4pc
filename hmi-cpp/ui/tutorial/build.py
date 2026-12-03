@@ -34,7 +34,16 @@ def screen(name):
     body = s[s.index('<x-dc>') + 6:s.index('</x-dc>')]
     body = re.sub(r'<!--.*?-->', '', body, flags=re.S)
     body = re.sub(r'<helmet>.*?</helmet>', '', body, flags=re.S)
+    # 设计稿里总览、控温这几页的釜是不带桨的：桨在程序里是另外一层贴图（要转）。教程是静止画面，没有那一层，
+    # 釜里就只剩一根光杆，所以换成登录页那张带桨的（同一个脚本 ui/tools/make_fx.py 画出来的，别的都一样）
+    body = re.sub(r'<img alt="反应釜[^"]*"[^>]*>', lambda m: re.sub(r'src="data:image/[^"]+"', 'src="' + vessel_with_impeller() + '"', m.group(0)), body)
     return body.strip()
+
+
+def vessel_with_impeller():
+    s = (DESIGN / 'Login.dc.html').read_text(encoding='utf-8')
+    tag = next(t for t in re.findall(r'<img alt="反应釜[^"]*"[^>]*>', s) if 'data-id="lg.v1"' in t)
+    return re.search(r'src="(data:image/[^"]+)"', tag).group(1)
 
 
 # 左边列出来的全部功能点（每个教程页上都是这一份）。file 空着 = 还没做，先占个位置
