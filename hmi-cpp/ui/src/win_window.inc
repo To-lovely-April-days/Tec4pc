@@ -17,29 +17,29 @@ static HWND hwnd = nullptr;
 static HCURSOR arrow_cur = nullptr;
 static HDC mem = nullptr;                 // 内存里的那张画布（LVGL 往它上面写，窗口从它上面拷）
 static uint32_t* bits = nullptr;
+static HDC big = nullptr;                 // 放大以后的那张（只有不是整数倍放大时才有，见 blit）
+static uint32_t* big_bits = nullptr;
+static ScaleBlit scaler;
 static int zoom = 100, ox = 0, oy = 0;    // 放大百分比；全屏时画面居中，左边和上边空出多少
 static bool closed = false;
 static ULONGLONG last_input_ms = 0;       // 最近一次收到鼠标 / 触摸的时刻，免得人正动鼠标时后台去画预热页卡住窗口
 
 static void blit(HDC dc, int x1, int y1, int x2, int y2) {
     if (zoom == 100) { BitBlt(dc, ox + x1, oy + y1, x2 - x1 + 1, y2 - y1 + 1, mem, x1, y1, SRCCOPY); return; }
-    // 放大时多带上周围两个像素：插值要看邻居，只贴正好那一块的话块和块之间会有缝
-    x1 = std::max(0, x1 - 2); y1 = std::max(0, y1 - 2); x2 = std::min(W - 1, x2 + 2); y2 = std::min(H - 1, y2 + 2);
-    // 不是整数倍时，这一块的四条边要落在「放大以后正好是整数个像素」的格子上（150 % 是每 2 个点一格）。
-    // 不对齐的话每一小块各按各的比例拉（宽 7 个点拉成 10 还是 11 个像素，看它碰巧从哪儿起），
-    // 同一处画面这一次和下一次差出一个像素；底下一直在动的地方（釜的动画、跳动的数）就在那儿抖、忽明忽暗——
-    // 开着弹窗时弹窗两边盖着暗色罩子的那两片最显眼（现场 2026-12-02）
-    if (zoom % 100 != 0) {
-        int g = zoom, r = 100;
-        while (r) { const int t = g % r; g = r; r = t; }       // g = zoom 和 100 的最大公约数
-        const int step = 100 / g;
-        x1 -= x1 % step; y1 -= y1 % step;
-        x2 = std::min(W - 1, (x2 / step + 1) * step - 1); y2 = std::min(H - 1, (y2 / step + 1) * step - 1);
+    // 整数倍（200 % 之类）：一个点变成整整齐齐的几个像素，系统直接拉就是准的
+    if (zoom % 100 == 0) {
+        const int k = zoom / 100;
+        SetStretchBltMode(dc, COLORONCOLOR);
+        StretchBlt(dc, ox + x1 * k, oy + y1 * k, (x2 - x1 + 1) * k, (y2 - y1 + 1) * k, mem, x1, y1, x2 - x1 + 1, y2 - y1 + 1, SRCCOPY);
+        return;
     }
-    const int dx1 = x1 * zoom / 100, dy1 = y1 * zoom / 100, dx2 = (x2 + 1) * zoom / 100, dy2 = (y2 + 1) * zoom / 100;
-    if (zoom % 100 == 0) SetStretchBltMode(dc, COLORONCOLOR);
-    else { SetStretchBltMode(dc, HALFTONE); SetBrushOrgEx(dc, 0, 0, nullptr); }
-    StretchBlt(dc, ox + dx1, oy + dy1, dx2 - dx1, dy2 - dy1, mem, x1, y1, x2 - x1 + 1, y2 - y1 + 1, SRCCOPY);
+    // 不是整数倍（1280×720 铺到 1920×1080 是 150 %）：自己算好放大以后的那一块，再原样贴上去。
+    // 原来是让系统「柔和放大」（HALFTONE）每次变了的那一小块，同一处画面每次贴出来差一点，
+    // 开着弹窗时两边压暗的地方又抖又忽明忽暗（现场 2026-12-02、12-03）。为什么、怎么算的见 scale_blit.hpp
+    if (!big) return;
+    int dx1, dy1, dx2, dy2;
+    scaler.run(bits, big_bits, x1, y1, x2, y2, dx1, dy1, dx2, dy2);
+    BitBlt(dc, ox + dx1, oy + dy1, dx2 - dx1 + 1, dy2 - dy1 + 1, big, dx1, dy1, SRCCOPY);
 }
 
 // LVGL 画完一块就叫它：把这一块贴到窗口上
@@ -218,6 +218,19 @@ static bool open(int want_zoom, bool fullscreen, bool frame) {
                                nullptr, nullptr, wc.hInstance, nullptr);
     }
     if (!hwnd) return false;
+    // 不是整数倍放大：再备一张放大以后那么大的画布，自己把画面算上去（见 blit）。
+    // 备不出来就算了——blit 里看到没有这张就不贴，总比贴出抖的强；实际上这点内存不会要不到
+    if (zoom % 100 != 0) {
+        scaler.init(W, H, zoom);
+        BITMAPINFO b2{};
+        b2.bmiHeader.biSize = sizeof b2.bmiHeader;
+        b2.bmiHeader.biWidth = scaler.dw; b2.bmiHeader.biHeight = -scaler.dh;
+        b2.bmiHeader.biPlanes = 1; b2.bmiHeader.biBitCount = 32; b2.bmiHeader.biCompression = BI_RGB;
+        HDC dc2 = CreateCompatibleDC(nullptr);
+        void* p2 = nullptr;
+        HBITMAP bmp2 = dc2 ? CreateDIBSection(dc2, &b2, DIB_RGB_COLORS, &p2, nullptr, 0) : nullptr;
+        if (dc2 && bmp2 && p2) { SelectObject(dc2, bmp2); big = dc2; big_bits = static_cast<uint32_t*>(p2); }
+    }
     ShowWindow(hwnd, SW_SHOW);
     if (fullscreen) SetForegroundWindow(hwnd);      // 顺手要一下焦点：要得到最好，要不到也不要紧，上面那个「最上层」已经够盖住任务栏
     return true;

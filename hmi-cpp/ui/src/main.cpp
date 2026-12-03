@@ -97,6 +97,7 @@ static void touch_set(int id, int x, int y, bool down) {
 }
 #ifdef _WIN32
 #if !defined(TEC_HMI_LIB)              // 编成库给 PC 工作站用时不开窗口，这一套用不上
+#include "scale_blit.hpp"
 #include "win_window.inc"
 #define TEC_HAS_WINDOW 1
 #endif
