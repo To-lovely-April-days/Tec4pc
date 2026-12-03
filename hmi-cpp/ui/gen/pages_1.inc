@@ -10343,6 +10343,105 @@ static void build_NoLink(lv_obj_t* scr, Ui& ui) {
     t[27] = txta(o[26], 520, 9, 'c', "连上以后这一屏自己消失，不用点任何地方", 400, 14, 0x8A97A8, 255, 0, 0);
 }
 
+static void build_Boot(lv_obj_t* scr, Ui& ui) {
+    static lv_obj_t* o[37];
+    static lv_obj_t* t[37];
+    (void)t;
+    o[0] = mk(scr, 0, 0, 1280, 720, 1);
+    bg(o[0], 0xFFFFFF, 255);
+    ui.reg_box("bt.logo", im(o[0], 487, 91, "A:assets/img/Boot_0_1.png"));
+    o[2] = mk(o[0], 232, 372, 68, 67, 0);
+    ui.reg_box("bt.c.0", o[2]);
+    t[3] = txta(o[2], 34, 34, 'c', "上", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.0", t[3], 'c', 34, 34);
+    o[4] = mk(o[0], 300, 372, 68, 67, 0);
+    ui.reg_box("bt.c.1", o[4]);
+    t[5] = txta(o[4], 8, 34, 'l', "海", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.1", t[5], 'l', 8, 34);
+    o[6] = mk(o[0], 368, 372, 68, 67, 0);
+    ui.reg_box("bt.c.2", o[6]);
+    t[7] = txta_shift(o[6], 8, 34, 'l', t[5], 52, "霍", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.2", t[7], 'l', 8, 34);
+    ui.reg_follow("bt.c.2", t[5], 52);
+    o[8] = mk(o[0], 436, 372, 68, 67, 0);
+    ui.reg_box("bt.c.3", o[8]);
+    t[9] = txta_shift(o[8], 8, 34, 'l', t[7], 52, "桐", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.3", t[9], 'l', 8, 34);
+    ui.reg_follow("bt.c.3", t[7], 52);
+    o[10] = mk(o[0], 504, 372, 68, 67, 0);
+    ui.reg_box("bt.c.4", o[10]);
+    t[11] = txta_shift(o[10], 8, 34, 'l', t[9], 52, "实", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.4", t[11], 'l', 8, 34);
+    ui.reg_follow("bt.c.4", t[9], 52);
+    o[12] = mk(o[0], 572, 372, 68, 67, 0);
+    ui.reg_box("bt.c.5", o[12]);
+    t[13] = txta_shift(o[12], 8, 34, 'l', t[11], 52, "验", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.5", t[13], 'l', 8, 34);
+    ui.reg_follow("bt.c.5", t[11], 52);
+    o[14] = mk(o[0], 640, 372, 68, 67, 0);
+    ui.reg_box("bt.c.6", o[14]);
+    t[15] = txta_shift(o[14], 8, 34, 'l', t[13], 52, "仪", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.6", t[15], 'l', 8, 34);
+    ui.reg_follow("bt.c.6", t[13], 52);
+    o[16] = mk(o[0], 708, 372, 68, 67, 0);
+    ui.reg_box("bt.c.7", o[16]);
+    t[17] = txta_shift(o[16], 8, 34, 'l', t[15], 52, "器", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.7", t[17], 'l', 8, 34);
+    ui.reg_follow("bt.c.7", t[15], 52);
+    o[18] = mk(o[0], 776, 372, 68, 67, 0);
+    ui.reg_box("bt.c.8", o[18]);
+    t[19] = txta_shift(o[18], 8, 34, 'l', t[17], 52, "有", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.8", t[19], 'l', 8, 34);
+    ui.reg_follow("bt.c.8", t[17], 52);
+    o[20] = mk(o[0], 844, 372, 68, 67, 0);
+    ui.reg_box("bt.c.9", o[20]);
+    t[21] = txta_shift(o[20], 8, 34, 'l', t[19], 52, "限", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.9", t[21], 'l', 8, 34);
+    ui.reg_follow("bt.c.9", t[19], 52);
+    o[22] = mk(o[0], 912, 372, 68, 67, 0);
+    ui.reg_box("bt.c.10", o[22]);
+    t[23] = txta_shift(o[22], 8, 34, 'l', t[21], 52, "公", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.10", t[23], 'l', 8, 34);
+    ui.reg_follow("bt.c.10", t[21], 52);
+    o[24] = mk(o[0], 980, 372, 68, 67, 0);
+    ui.reg_box("bt.c.11", o[24]);
+    t[25] = txta_shift(o[24], 8, 34, 'l', t[23], 52, "司", 700, 52, 0x231815, 255, 0, 0);
+    ui.reg_text("bt.c.11", t[25], 'l', 8, 34);
+    ui.reg_follow("bt.c.11", t[23], 52);
+    o[26] = mk(o[0], 608, 462, 64, 4, 0);
+    bg(o[26], 0xE60012, 255);
+    lv_obj_set_style_radius(o[26], LV_RADIUS_CIRCLE, 0);
+    ui.reg_box("bt.bar", o[26]);
+    o[27] = mk(o[0], 240, 488, 800, 28, 0);
+    ui.reg_box("bt.sub", o[27]);
+    t[28] = txta(o[27], 400, 14, 'c', "合成工作站", 600, 22, 0x231815, 255, 8, 0);
+    ui.reg_text("bt.sub", t[28], 'c', 400, 14);
+    o[29] = mk(o[0], 600, 566, 8, 40, 0);
+    bg(o[29], 0x231815, 255);
+    lv_obj_set_style_radius(o[29], LV_RADIUS_CIRCLE, 0);
+    ui.reg_box("bt.b.0", o[29]);
+    o[30] = mk(o[0], 618, 566, 8, 40, 0);
+    bg(o[30], 0x231815, 255);
+    lv_obj_set_style_radius(o[30], LV_RADIUS_CIRCLE, 0);
+    ui.reg_box("bt.b.1", o[30]);
+    o[31] = mk(o[0], 636, 566, 8, 40, 0);
+    bg(o[31], 0xE60012, 255);
+    lv_obj_set_style_radius(o[31], LV_RADIUS_CIRCLE, 0);
+    ui.reg_box("bt.b.2", o[31]);
+    o[32] = mk(o[0], 654, 566, 8, 40, 0);
+    bg(o[32], 0x231815, 255);
+    lv_obj_set_style_radius(o[32], LV_RADIUS_CIRCLE, 0);
+    ui.reg_box("bt.b.3", o[32]);
+    o[33] = mk(o[0], 672, 566, 8, 40, 0);
+    bg(o[33], 0x231815, 255);
+    lv_obj_set_style_radius(o[33], LV_RADIUS_CIRCLE, 0);
+    ui.reg_box("bt.b.4", o[33]);
+    o[34] = mk(o[0], 240, 632, 800, 23, 0);
+    ui.reg_box("bt.tip", o[34]);
+    t[35] = txta(o[34], 400, 12, 'c', "正在启动，请稍候", 400, 18, 0x6B6460, 255, 1, 0);
+    ui.reg_text("bt.tip", t[35], 'c', 400, 12);
+}
+
 static void build_Login(lv_obj_t* scr, Ui& ui) {
     static lv_obj_t* o[200];
     static lv_obj_t* t[200];
@@ -16822,6 +16921,7 @@ static const PageDef kPages[] = {
     {"AlarmDlg", build_AlarmDlg},
     {"AlarmListDlg", build_AlarmListDlg},
     {"NoLink", build_NoLink},
+    {"Boot", build_Boot},
     {"Login", build_Login},
     {"UserMenuDlg", build_UserMenuDlg},
     {"Files", build_Files},

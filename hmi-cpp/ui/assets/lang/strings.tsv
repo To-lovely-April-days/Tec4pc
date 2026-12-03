@@ -340,6 +340,8 @@ Tr 超过上限 180.0 ℃（实测 180.6 ℃）	Tr above the 180.0 ℃ limit (me
 超过 1 分钟还连不上：把触摸屏重启一次，控制核心会跟着一起启动	Over 1 minute: restart the touch panel; the core starts with it						
 重启以后还是这一屏：记下上面那行地址和时间，联系售后	Still here after restart: note the address and time, call service						
 连上以后这一屏自己消失，不用点任何地方	This screen goes away by itself once connected. No need to tap anything.						
+合成工作站	Synthesis workstation						
+正在启动，请稍候	Starting up, please wait						
 运行中 · 4 / 6	Running · 4 / 6						
 未登录	Guest						
 冷却结晶-批次A12	Cooling crystallization A12						
@@ -350,7 +352,6 @@ Tj 夹套	Tj jacket
 登录以后才能操作	Sign in to operate						
 恒温溶解	Isothermal dissolution						
 手动模式 · 釜内控温	Manual mode · reactor control						
-合成工作站	Synthesis workstation						
 登录	Sign in						
 登录之后的每一步操作都记在这个账号名下	Your actions are logged under this account						
 账号	Account						

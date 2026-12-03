@@ -1,0 +1,44 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>样稿 · 「正在启动」的加载动画，六种</title><style>
+/* 六种「正在启动」的加载动画，给用户挑。颜色只用 logo 的红 #E60012、暖黑 #231815 和灰。
+   只用了移动、缩放、变淡、转圈这几样，屏上的 LVGL 都做得出来；没有用斜线（现场那台 Windows 画不出斜线）。 */
+body{margin:0;background:#fff}
+#s{width:1280px;height:720px;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);font-family:'PingFang SC','Microsoft YaHei UI',sans-serif;-webkit-font-smoothing:antialiased;color:#231815}
+.cell{position:relative;border:1px solid #EFEAE6;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px}
+.tag{position:absolute;left:18px;top:14px;font-size:15px;color:#8A827C}.tag b{color:#E60012;font-size:20px;margin-right:8px}
+.txt{font-size:19px;color:#6B6460;letter-spacing:1px}
+.box{height:56px;display:flex;align-items:center;justify-content:center}
+/* A 三个点轮流跳 */
+.a i{width:14px;height:14px;margin:0 9px;border-radius:50%;background:#E60012;animation:a 1s ease-in-out infinite}
+.a i:nth-child(2){animation-delay:.15s}.a i:nth-child(3){animation-delay:.3s}
+@keyframes a{0%,60%,100%{transform:translateY(0);opacity:.35}30%{transform:translateY(-16px);opacity:1}}
+/* B 细条里一段红色来回滑 */
+.b{width:260px;height:6px;border-radius:3px;background:#EFEAE6;overflow:hidden;position:relative}
+.b i{position:absolute;top:0;left:0;width:90px;height:6px;border-radius:3px;background:#E60012;animation:b 1.3s ease-in-out infinite alternate}
+@keyframes b{from{transform:translateX(-20px)}to{transform:translateX(190px)}}
+/* C 圆环转圈 */
+.c i{width:44px;height:44px;border-radius:50%;border:5px solid #EFEAE6;border-top-color:#E60012;border-right-color:#E60012;animation:c .9s linear infinite;box-sizing:border-box}
+@keyframes c{to{transform:rotate(360deg)}}
+/* D 五根小柱子高低起伏 */
+.d{align-items:center}.d i{width:8px;height:40px;margin:0 5px;border-radius:4px;background:#231815;animation:d 1s ease-in-out infinite}
+.d i:nth-child(2){animation-delay:.12s}.d i:nth-child(3){animation-delay:.24s;background:#E60012}.d i:nth-child(4){animation-delay:.36s}.d i:nth-child(5){animation-delay:.48s}
+@keyframes d{0%,100%{transform:scaleY(.3)}50%{transform:scaleY(1)}}
+/* E 字自己一个接一个翻（和上面公司名的翻转是一个动作），不另外加图形 */
+.e span{display:inline-block;font-size:22px;color:#231815;margin:0 2px;animation:e 2.1s ease-in-out infinite}
+@keyframes e{0%,24%,100%{transform:scaleX(1);color:#231815}12%{transform:scaleX(0);color:#E60012}}
+/* F 一圈小点，亮的那一颗绕着走 */
+.f{position:relative;width:52px;height:52px}
+.f i{position:absolute;left:21px;top:21px;width:10px;height:10px;border-radius:50%;background:#E60012;animation:f 1.2s linear infinite}
+@keyframes f{0%{opacity:1}100%{opacity:.12}}
+</style></head><body><div id="s">
+<div class="cell"><div class="tag"><b>A</b>三个点轮流跳</div><div class="box a"><i></i><i></i><i></i></div><div class="txt">正在启动，请稍候</div></div>
+<div class="cell"><div class="tag"><b>B</b>细条来回滑</div><div class="box"><div class="b"><i></i></div></div><div class="txt">正在启动，请稍候</div></div>
+<div class="cell"><div class="tag"><b>C</b>圆环转圈</div><div class="box c"><i></i></div><div class="txt">正在启动，请稍候</div></div>
+<div class="cell"><div class="tag"><b>D</b>小柱子起伏</div><div class="box d"><i></i><i></i><i></i><i></i><i></i></div><div class="txt">正在启动，请稍候</div></div>
+<div class="cell"><div class="tag"><b>E</b>字自己轮流翻</div><div class="box e" id="e"></div><div class="txt" style="visibility:hidden">占位</div></div>
+<div class="cell"><div class="tag"><b>F</b>一圈点，亮点绕着走</div><div class="box"><div class="f" id="f"></div></div><div class="txt">正在启动，请稍候</div></div>
+</div><script>
+const T = 0;   /*FREEZE*/
+[...'正在启动，请稍候'].forEach((ch,i)=>{const s=document.createElement('span');s.textContent=ch;s.style.animationDelay=(i*.15)+'s';document.getElementById('e').appendChild(s)});
+for(let k=0;k<8;k++){const d=document.createElement('i');const a=k*Math.PI/4;d.style.transform=`translate(${Math.sin(a)*21}px,${-Math.cos(a)*21}px)`;d.style.animationDelay=(k*.15-1.2)+'s';document.getElementById('f').appendChild(d)}
+if(T)document.getAnimations().forEach(a=>{a.pause();a.currentTime=(a.currentTime||0)+T});
+</script></body></html>

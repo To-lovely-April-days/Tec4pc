@@ -68,7 +68,7 @@ def collect():
         if m:
             page = m.group(1)
         for mm in re.finditer(r'\btxt[a-z_]*\([^"\n]*"((?:[^"\\]|\\.)*)"', line):
-            add(mm.group(1).replace('\\"', '"').replace('\\\\', '\\'), page == 'TextDlg')
+            add(mm.group(1).replace('\\"', '"').replace('\\\\', '\\'), page in ('TextDlg', 'Boot'))      # Boot：开机画面上公司名一个字一个元素，客户的名字不翻
 
     # 2. 控制核心里那几台设备的名字：界面上照抄着显示，不翻的话通信那一页全是中文
     # 控制核心里几句界面上会原样显示的（炉次名之类）：不在界面代码里，但屏上看得见

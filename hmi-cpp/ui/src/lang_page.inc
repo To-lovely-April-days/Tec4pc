@@ -99,6 +99,7 @@ void relayout_for_language() {
     warm_next = 0;                                  // 提前准备那一轮也要重来：字形换了一套
     cur.clear();
     show(keep);                                     // 搭一张新的并挂上去
+    if (boot_on && boot.scr) lv_screen_load(boot.scr);     // 开机时捡回上次的语言正好赶在启动画面上：页面重搭了，屏上还是接着放启动画面
     for (Page& p : retired) if (p.scr) { lv_obj_delete_async(p.scr); p.scr = nullptr; }
     if (lang_open) { lang_dlg_show(); lv_obj_remove_flag(langdlg.scr, LV_OBJ_FLAG_HIDDEN); }
 }

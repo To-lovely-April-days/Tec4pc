@@ -306,6 +306,7 @@ struct App {
 
 #include "text_kb.inc"
 #include "sign_fx.inc"
+#include "boot_fx.inc"
 #include "seq_page.inc"
 #include "cry_page.inc"
 #include "trend_page.inc"
@@ -817,7 +818,14 @@ struct App {
         // 还没拿到过状态：页面上那些数字是设计稿里的样例值（65.0、结晶工艺-0824 之类），不是真的。
         // 盖一层半透明的白，一眼看出「这不是实时数据」——顶栏那句红字容易被忽略，而面板在 PC 上是看远处机器的，
         // 把样例值当读数会出事
-        if (!st.is_object() || !st.contains("ch")) { nolink_show(); return; }
+        // 刚开机：先放启动画面，不急着说「没连上」（见 boot_fx.inc）
+        bool from_boot = false;
+        if (boot_on) { if (boot_hold(st.is_object() && st.contains("ch"))) return; boot_end(); from_boot = true; }
+        if (!st.is_object() || !st.contains("ch")) {
+            nolink_show();
+            if (from_boot) nolink_since = boot_t0;      // 「已等待」从开机那一刻算起，放启动画面的那二十秒也是在等
+            return;
+        }
         nolink_hide();
         // 要登录而没人登录（或者正在换人、正在改初始密码）：整屏换成登录页。报警弹窗照样要弹，所以先把它那一下做了
         if (login_needed()) { alarm_refresh(); login_show(); return; }
@@ -1124,6 +1132,7 @@ int main(int argc, char** argv) {
     bool fullscreen = false;                   // --fullscreen：Windows 上铺满屏幕
     bool frame = false;                        // --frame：Windows 上带系统的标题栏和边框（缺省不带）
     bool only_1x = false;                      // --1x：屏幕再大也用 1 倍这一份，不自动换成 2 倍的
+    bool boot_it = false, page_given = false;
     bool lint_it = false;                      // --lint：出图的那一刻把这一页的排版量一遍（见 ui/src/lint.inc）
     bool line_test = false;      // --linetest：三条线的小自检（见下面那一段）
     bool touch_test = false;     // --touchtest：几根手指的小自检（见下面那一段）
@@ -1133,7 +1142,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         if (a == "--host" && i + 1 < argc) app.host = argv[++i];
         else if (a == "--port" && i + 1 < argc) app.port = std::atoi(argv[++i]);
-        else if (a == "--page" && i + 1 < argc) page = argv[++i];
+        else if (a == "--page" && i + 1 < argc) { page = argv[++i]; page_given = true; }
         else if (a == "--shot" && i + 1 < argc) shot = argv[++i];
         else if (a == "--after" && i + 1 < argc) after = std::atof(argv[++i]);
         else if (a == "--channel" && i + 1 < argc) app.channel = std::atoi(argv[++i]);
@@ -1144,6 +1153,7 @@ int main(int argc, char** argv) {
         else if (a == "--zoom" && i + 1 < argc) zoom = std::atoi(argv[++i]);
         else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--frame") frame = true;
+        else if (a == "--boot") boot_it = true;      // 自查用：带着 --shot / --page 也放开机启动画面
         else if (a == "--1x") only_1x = true;
         else if (a == "--lint") lint_it = true;      // 排版自查：把这一页上所有的字量一遍（见 ui/src/lint.inc）
         else if (a == "--fit" && i + 1 < argc) fit_file = argv[++i];
@@ -1269,6 +1279,8 @@ int main(int argc, char** argv) {
     // --fit：不连核心、不进主循环，把表里每一句摆进它该去的位置量一遍就退出
     if (!fit_file.empty()) return lint::fit(fit_file, kPages, sizeof kPages / sizeof kPages[0]) > 0 ? 2 : 0;
     app.show(page);
+    // 开机启动画面：平时都放。指名要看某一页（--page）、出图自查（--shot / --lint）时不放，免得每张图都先等它几秒
+    if (boot_it || (!page_given && shot.empty() && !lint_it)) app.boot_start();
     int frames = 0, tap_phase = 0;
     long loops = 0;
     auto last_warm = t0;
@@ -1290,7 +1302,8 @@ int main(int argc, char** argv) {
         };
         note_slow("画一圈", now);
         // 提前准备别的页：第一页已经画出来（过了头几圈）、没有鼠标/触摸活动的时候，隔一小段空当备一页
-        bool can_warm = ++loops > 5 && !g_finger.down && (shot.empty() || std::getenv("UI_WARM"));
+        // 启动画面挂着的时候不备：备一页要卡一下，动画会顿
+        bool can_warm = ++loops > 5 && !app.boot_on && !g_finger.down && (shot.empty() || std::getenv("UI_WARM"));
 #ifdef _WIN32
         if (windowed && (win::input_recent(400) || now - last_warm < std::chrono::milliseconds(80))) can_warm = false;
 #endif
