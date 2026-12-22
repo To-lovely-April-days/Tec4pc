@@ -225,10 +225,27 @@ void CoreApp::check_tune_done(double t) {
     }
 }
 
+// 检测要占住串口，那段时间一拍也不走，自整定的出力没人盯，所以这些在跑的时候都不许检测
+bool CoreApp::scan_blocked() const {
+    const StationSnapshot s = station_->snapshot();
+    for (int c = 0; c < 2; c++) {
+        const SeqState q = ch_[c].seq->status().state;
+        if (s.ch[c].running || s.ch[c].tuning || q == SeqState::Running || q == SeqState::WaitingConfirm) return true;
+    }
+    return false;
+}
+
 void CoreApp::tick() {
     // 自动检测把串口全借走了：这段时间一拍也不问设备。问了只会一路报读不到，
     // 还会把一堆没有的读数记进趋势（扫描本来就要求两个通道都停着，停一会儿轮询没关系）
     if (scanning_) return;
+    if (leaving_) {
+        const StationSnapshot was = station_->snapshot();
+        for (int c = 0; c < 2; c++) {
+            if (was.ch[c].running || was.ch[c].tuning) station_->stop(c);
+            aux_->stop_dose(c);           // 泵没人看着就不知道加到量该停，得赶在退出之前关
+        }
+    }
     station_->step();
     const StationSnapshot s = station_->snapshot();
     // 搅拌 / pH / 加料每秒一次。**要在拿锁之前走**：这一步是走串口的，有设备读不到就得等满超时，
@@ -237,8 +254,10 @@ void CoreApp::tick() {
     if (k_ % 2 == 0) aux_->step(s.t);
     std::lock_guard<std::mutex> g(m_);
     check_tune_done(s.t);
-    for (int c = 0; c < 2; c++) ch_[c].seq->tick(s.t);
-    flow_watch(s.t);
+    if (!leaving_) {
+        for (int c = 0; c < 2; c++) ch_[c].seq->tick(s.t);
+        flow_watch(s.t);
+    }
     for (auto& e : station_->take_events())
         if (e.ch >= 0 && ch_[e.ch].rec->active()) ch_[e.ch].rec->event(e.t - ch_[e.ch].rec_t0, e.text.find("安全联锁") != std::string::npos ? "报警" : "设备", e.text);
     drain_alarms();
@@ -607,6 +626,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
         std::optional<AdminCheck> pre;
         if (remote && cmd.rfind("user.", 0) == 0) pre = pc_admin_check(q, from);
         if (cmd == "state") { std::lock_guard<std::mutex> g(m_); r = json::parse(state_json()); }
+        else if (leaving_ && from != "core" && !kReadOnly.count(cmd)) r = fail("控制核心正在退出，不收命令了");
         // user.* 不归「允许远程控制」管：它管的是账号，不是这台设备在干什么，而且每一条自己带着管理员的账号密码
         else if (remote && !settings_.tcp.allow_remote_control && !kReadOnly.count(cmd) && cmd.rfind("user.", 0) != 0) r = fail("触摸屏上关了「允许远程控制」，PC 只能看");
         // 要登录、角色够不够：在分给下面两处之前先问一遍（改网络那几条走的是不拿锁的那一处，也得管住）
@@ -962,7 +982,10 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 if (remote) r = fail("自动检测只能在触摸屏上做");
                 else if (scan_.running) r = fail("正在检测，等它扫完");
                 else if (!open_serial) r = fail("这台机器上没有真串口可扫（仿真模式）");
-                else if (station_->snapshot().ch[0].running || station_->snapshot().ch[1].running) r = fail("有通道正在控制中。检测要占住串口、会打断轮询，先把两个通道都停下来再检测");
+                else if (scan_blocked()) r = fail("有通道正在控制中。检测要占住串口、会打断轮询，先把两个通道都停下来再检测");
+                // 泵关没关成也算：检测的时候没人去关它。进料系统已经读不到了就不拦，不然线换了插口也没法重新认
+                else if (const AuxSnapshot a = aux_->snapshot(); a.dose[0].active || a.dose[1].active || (a.feed.ok && aux_->pump_unsettled()))
+                    r = fail("正在加料。检测的时候没人盯着加了多少，等加完、泵停了再检测");
                 else {
                     if (scan_.th.joinable()) scan_.th.join();
                     scan_.running = true; scan_.want_stop = false; scan_.has_result = false;

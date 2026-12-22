@@ -135,6 +135,10 @@ static void flush(lv_display_t* d, const lv_area_t* a, uint8_t* px) {
 // 倒计时写成「4:05」（电脑断开后还剩多久回安全温度）
 static std::string mmss(double sec) { const int t = std::max(0, static_cast<int>(sec + 0.5)); char b[16]; std::snprintf(b, sizeof b, "%d:%02d", t / 60, t % 60); return b; }
 static std::string f1(double v) { char b[32]; std::snprintf(b, sizeof b, "%.1f", v); std::string s = b; if (s == "-0.0") s = "0.0";      /* 四舍五入到 0 的小负数不带负号 */ if (s[0] == '-') s.replace(0, 1, "−"); return s; }
+// 读数可能是空的（探头断了、没接）。json 的 value() 只管「没有这一项」，这一项在、但是空的，它会抛异常，整个界面就没了——
+// 夹套探头一断界面就退出，报警根本看不见。读数一律走这两个
+static double num_or(const json& c, const char* key, double d) { const auto it = c.find(key); return it != c.end() && it->is_number() ? it->get<double>() : d; }
+static std::string f1_or(const json& c, const char* key) { const auto it = c.find(key); return it != c.end() && it->is_number() ? f1(it->get<double>()) : "—"; }
 static std::string f2(double v) { char b[32]; std::snprintf(b, sizeof b, "%.2f", v); return b; }
 static std::string f0(double v) { char b[32]; std::snprintf(b, sizeof b, "%.0f", v); std::string s = b; if (s == "-0") s = "0"; if (s[0] == '-') s.replace(0, 1, "−"); return s; }      // 负号用正经的减号，和一位小数的那个一致
 static std::string hms(double s) { const long t = static_cast<long>(s < 0 ? 0 : s); char b[32]; std::snprintf(b, sizeof b, "%02ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60); return b; }
@@ -540,7 +544,7 @@ struct App {
                 // 蒸回流填的不是目标温度，是「夹套比釜内高多少」。已经在回流时核心不收改动，先停再改
                 if (run) { ctl_msg[ci] = "蒸回流进行中改不了温差：先停下，改好再开"; sign_refused(ctl_msg[ci], false); refresh(); return; }
                 open_keypad(ui::fmt("通道 {0} · 蒸回流：夹套比釜内高", {std::to_string(channel)}), "K", reflux_dk[ci], 1, 30, f1(reflux_dk[ci]) + " K",
-                            c["tr"].is_number() ? f1(c.value("tj", 0.0) - c["tr"].get<double>()) + " K" : "—", [this, ci](double v) { reflux_dk[ci] = v; refresh(); }, 1);
+                            c["tr"].is_number() && c["tj"].is_number() ? f1(c["tj"].get<double>() - c["tr"].get<double>()) + " K" : "—", [this, ci](double v) { reflux_dk[ci] = v; refresh(); }, 1);
                 return;
             }
             const bool jk = mode[ci] == 1;       // 夹套控温：目标是夹套温度，上限按夹套的 200 ℃
@@ -690,8 +694,8 @@ struct App {
             const int cnt = q.value("count", 0);
             const double fr = seq_on && cnt > 0 ? std::min(1.0, (q.value("index", 0) + q.value("step_progress", 0.0)) / cnt) : 0.0;
             if (lv_obj_t* bar = u.box(k + ".bar")) if (lv_obj_t* fill = u.box(k + ".fill")) lv_obj_set_width(fill, static_cast<int>(fr * lv_obj_get_width(bar)));
-            const bool has_tr = c["tr"].is_number();
-            const double tj = c.value("tj", 0.0), tr = has_tr ? c["tr"].get<double>() : tj;
+            const bool has_tr = c["tr"].is_number(), has_tj = c["tj"].is_number();
+            const double tj = num_or(c, "tj", 0.0), tr = has_tr ? c["tr"].get<double>() : tj;
             u.set_text(k + ".ph", c["ph"].is_number() ? f2(c["ph"].get<double>()) : "—");
             u.set_text_color(k + ".ph", live ? 0x00B368 : 0x5A6675);
             u.set_text(k + ".tr", has_tr ? f1(tr) : "—");
@@ -705,14 +709,14 @@ struct App {
             const bool lamp = c.value("lamp", false);
             u.set_text(k + ".lamp", lamp ? "开" : "关");
             set_ring(u, k + ".lamp", k + ".lamp", lamp);
-            u.set_text(k + ".t0", offline ? "—" : f1(tj));
+            u.set_text(k + ".t0", offline || !has_tj ? "—" : f1(tj));
             const double dt = tr - tj;
-            u.set_text(k + ".t1", has_tr && !offline ? (dt >= 0 ? "+" : "") + f1(dt) : "—");
+            u.set_text(k + ".t1", has_tr && has_tj && !offline ? (dt >= 0 ? "+" : "") + f1(dt) : "—");
             u.set_text(k + ".t2", stir_ok ? f0(rpm) : "—");
             u.set_text(k + ".t3", f1(c["dose"].value("dosed_ml", 0.0)));
             u.set_text(k + ".t4", st["coolant_c"].is_number() ? f1(st["coolant_c"].get<double>()) : "—");      // 冷媒温度 = 冷水机的冷却水温度（两个通道共用一台冷水机）；没读到就空着
-            const double rt = rate_of(n - 1, st.value("t", 0.0), tr);
-            u.set_text(k + ".t5", offline ? "—" : (rt >= 0 ? "+" : "") + f1(rt));
+            const double rt = has_tr || has_tj ? rate_of(n - 1, st.value("t", 0.0), tr) : 0.0;
+            u.set_text(k + ".t5", offline || !(has_tr || has_tj) ? "—" : (rt >= 0 ? "+" : "") + f1(rt));
         }
     }
 
@@ -923,9 +927,9 @@ struct App {
         u.show("ctl.arrive.box", md != 2);
         refresh_stir(u, c);
         vessel_state(u, "ctl.vessel", "ctl.badge", c, channel, offline);
-        if (c["tj"].is_number()) {
-            std::string s = "Tj " + f1(c["tj"].get<double>()) + " ℃";
-            if (c["tr"].is_number()) s += "　·　Tr − Tj " + f1(c["tr"].get<double>() - c["tj"].get<double>()) + " K";
+        {   // 夹套读不到也要写这一行（写「—」）：不写的话屏上留着的是上一次的读数，刚开机时是设计稿里的样例数字
+            std::string s = "Tj " + f1_or(c, "tj") + " ℃";
+            if (c["tr"].is_number() && c["tj"].is_number()) s += "　·　Tr − Tj " + f1(c["tr"].get<double>() - c["tj"].get<double>()) + " K";
             if (st["coolant_c"].is_number()) s += "　·　Tc " + f1(st["coolant_c"].get<double>()) + " ℃";
             if (run) s += ui::fmt("　·　夹套目标 {0} ℃　·　出力 {1} %（{2}）", {f1(c.value("tj_sp", 0.0)), f0(std::fabs(duty)), ui::tr(duty > 0 ? "TEC 制冷" : "加热棒")});
             // 已经在叫冷水机转了，却一个冷媒温度都读不回来 = 这台核心手里根本没有冷水机
@@ -934,7 +938,7 @@ struct App {
             if (run && st.value("chiller_run", false) && !st["coolant_c"].is_number())
                 s += ui::tr("　·　冷水机没连上（只开了冷却水阀）");
             u.set_text_raw("ctl.temp.status", offline ? ui::tr(st.value("offline", std::string())) : !ctl_msg[ci].empty() ? ui::tr(ctl_msg[ci]) : s);
-        } else if (offline) u.set_text("ctl.temp.status", st.value("offline", std::string()));
+        }
         u.set_text_color("ctl.temp.status", offline || !ctl_msg[ci].empty() ? 0xD64545 : 0x8792A0);
         u.set_text("ctl.run.t1", run ? "控温中" : "未控温");
         u.set_text("ctl.run.t2", run ? "点按停止" : "点按启动");

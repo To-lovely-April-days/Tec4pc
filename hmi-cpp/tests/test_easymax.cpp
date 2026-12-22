@@ -5,6 +5,7 @@
 //   1. 全部工况釜内最大超调 ≤ +0.10 K，稳态精度 ≤ 0.05 K
 //   2. 升温制动全程单次开水、单次切 TEC 再切回加热棒（flips ≤ 2, valve_opens ≤ 1）
 //   3. 硬件安全不变量：切继电器前必须先关断输出；TEC 出力时冷却水阀必处于打开状态
+// 第 20 项起是近室温保温、放热和忘开搅拌：核验放热时不反过来加热、制冷不会被锁死、水路不来回启停
 #include "../core/station/channel_controller.hpp"
 #include <algorithm>
 #include <cmath>
@@ -46,6 +47,8 @@ struct PlantParams {
     double tr_quant = 0.01;
     double exo_rate = 0.0;
     double exo_start_s = 999999.0;
+    double exo_end_s = 1e12;
+    double unstirred_s = 0.0;       // 起步这么久没开搅拌：釜内测点不跟着釜壁走
 };
 
 class CalibratedPlant {
@@ -128,8 +131,9 @@ public:
             }
             tw_ += (tj_del - tw_) * (1.0 - std::exp(-h / p_.wall_lag));
 
-            const double exo = t_ >= p_.exo_start_s ? p_.exo_rate : 0.0;
-            tr_ += h * ((tw_ - tr_ - bias_true(tr_)) / p_.tau_r + exo);
+            const double exo = t_ >= p_.exo_start_s && t_ < p_.exo_end_s ? p_.exo_rate : 0.0;
+            const double stirred = t_ < p_.unstirred_s ? 0.0 : 1.0;
+            tr_ += h * (stirred * (tw_ - tr_ - bias_true(tr_)) / p_.tau_r + exo);
         }
     }
 
@@ -259,6 +263,95 @@ int main(int argc, char** argv) {
                     ctl.heat_switch().flips(), ctl.heat_switch().valve_opens());
     }
 
-    std::printf(fails ? "\nEasyMax 闭环验收：%d 项未通过\n" : "\nEasyMax 闭环验收：全部 19 项通过！\n", fails);
+    // 20 起：带扰动的保温 / 降温。每项看改完目标（没有就是全程）之后有没有冲过目标、最后 30 min 稳不稳
+    struct UpsetSpec {
+        const char* label;
+        PlantParams pp;
+        double tr0, sp;
+        double sp2, sp2_min;        // 第 sp2_min 分钟把目标改成 sp2；< 0 = 不改
+        double dur_min;
+        double tail_max;            // 最后 30 min 允许的最大偏差（K）
+        double past_max;            // 朝最后那个目标走时最多允许冲过多少（K）；1e9 = 不看
+        int chiller_cmds_max;       // 冷水机启停命令总数上限
+    };
+    auto upset = [&](double exo, double exo_min, double amb, double unstirred_s) {
+        PlantParams p = p_nom;
+        p.exo_rate = exo; p.exo_start_s = exo_min * 60.0; p.t_amb = amb; p.unstirred_s = unstirred_s;
+        return p;
+    };
+    // 冷却水 7 ℃：光抵掉水带走的热，加热棒就要出 12 ~ 19 %（棒弱的更多），不能当成「水是多余的」去收
+    PlantParams p_cold = upset(0.0, 1e6, 30.0, 0.0); p_cold.t_water = 7.0;
+    PlantParams p_cold_weak = p_cold; p_cold_weak.t_amb = 32.0; p_cold_weak.heater_rate_100 = 0.12;
+    PlantParams p_exo_then_heat = upset(0.006, 5.0, 24.0, 0.0);     // 慢釜（比参数里的 τ 慢一倍多），降温途中放热、后来停了
+    p_exo_then_heat.tau_r = 2200.0; p_exo_then_heat.exo_end_s = 6000.0;
+    const std::vector<UpsetSpec> upsets = {
+        // 保温时持续强放热：以前釜内高出 1 K 以后偏置被顶回去，加热棒反而出力，停在 +2 ~ +3 K 下不来
+        {"20.HoldExo 50C +0.008K/s",      upset(0.008, 70.0, 24.0, 0.0), 24.0, 50.0, -1.0,  0.0, 240.0, 0.10, 1e9, 20},
+        // 正在放热时把目标往下调（操作的人看见放热最可能做的事）
+        {"21.ExoThenLower 50->45C",       upset(0.008, 70.0, 24.0, 0.0), 24.0, 50.0, 45.0, 120.0, 300.0, 0.10, 0.10, 20},
+        // 降温途中就在放热
+        {"22.CoolWithExo 60->40C",        upset(0.008,  0.0, 24.0, 0.0), 60.0, 40.0, -1.0,  0.0, 240.0, 0.10, 0.10, 40},
+        // 降温起步 15 min 内忘了开搅拌：开了以后不许冲过冷
+        {"23.Unstirred10min 43->25C",     upset(0.0, 1e6,   24.0, 600.0), 43.0, 25.0, -1.0, 0.0, 180.0, 0.10, 0.10, 20},
+        // 室温附近长保温，再把目标降到 10 ℃：以前「只许加热」锁死以后，这里一直停在二十几度
+        {"24.NearAmbHold 20C, then 10C",  upset(0.0, 1e6,   26.0, 0.0),  26.0, 20.0, 10.0, 200.0, 320.0, 0.10, 0.10, 40},
+        // 忘开搅拌超过 15 min：下限会放开，一开搅拌必须马上装回去
+        {"25.Unstirred20min 60->40C",     upset(0.0, 1e6,   24.0, 1200.0), 60.0, 40.0, -1.0, 0.0, 180.0, 0.10, 0.10, 20},
+        // 同 21，但只给 75 min：改目标时要带着已经认出来的放热走，不能等停住 15 min 再重新认
+        {"26.ExoThenLower 50->45C 75min", upset(0.008, 70.0, 24.0, 0.0), 24.0, 50.0, 45.0, 120.0, 195.0, 0.10, 0.10, 20},
+        // 没开搅拌的时候又改目标：那时的偏置是假的，不能当成放热记下来
+        {"27.UnstirredThenLower 43->20C", upset(0.0, 1e6,   24.0, 1500.0), 43.0, 25.0, 20.0, 1300.0 / 60.0, 180.0, 0.10, 0.10, 20},
+        // 放热停了以后再升温：τ̂ 要能重新认，不能冲过头
+        {"28.ExoEndsThenHeat 40->70C",    p_exo_then_heat,               60.0, 40.0, 70.0, 180.0, 300.0, 0.10, 0.10, 20},
+        // 室温附近长保温：冷却水常开、加热棒细调。以前停在 +0.3 ~ +0.5 K、冷水机一直启停；现在整场只许开一次
+        {"29.HoldWater 28->25C amb28",    upset(0.0, 1e6,   28.0, 0.0),  28.0, 25.0, -1.0, 0.0, 180.0, 0.10, 0.10, 1},
+        {"30.HoldWater 30->25C amb30",    upset(0.0, 1e6,   30.0, 0.0),  30.0, 25.0, -1.0, 0.0, 180.0, 0.10, 0.10, 1},
+        {"31.HoldWater 28->22C amb28",    upset(0.0, 1e6,   28.0, 0.0),  28.0, 22.0, -1.0, 0.0, 180.0, 0.10, 0.10, 1},
+        // 水很冷的时候也只许开一次，不能收了又热、热了又开（水冷，落到目标时会多冲一点，这两项不看冲过多少）
+        {"32.HoldWater water7C 29->25C",  p_cold,                        29.0, 25.0, -1.0, 0.0, 300.0, 0.05, 1e9, 1},
+        {"33.HoldWater water7C weakheat", p_cold_weak,                   31.0, 25.0, -1.0, 0.0, 300.0, 0.05, 1e9, 3},
+    };
+    for (const auto& c : upsets) {
+        bool ok = true;
+        double worst_tail = 0.0, worst_past = 0.0;
+        int worst_cmds = 0;
+        for (const uint32_t seed : {42u, 7u, 1001u}) {     // 锁死那种毛病跟噪声有关，只跑一个种子会漏
+            CalibratedPlant plant(c.pp, c.tr0, c.tr0 + 1.5, seed);
+            ChannelController ctl(table, cfg);
+            ctl.start(ControlMode::Reactor, c.sp);
+            const int steps = static_cast<int>(c.dur_min * 120.0);
+            const int change_k = c.sp2 >= 0.0 ? static_cast<int>(c.sp2_min * 120.0) : 0;
+            double sp = c.sp, tr_prev = c.tr0;
+            bool cooling = c.sp < c.tr0;
+            int cmds = 0, heat_only_run = 0;
+            bool prev_run = false, prev_out_on = true;
+            HeatSide prev_side = HeatSide::Heater;
+            for (int k = 0; k < steps; k++) {
+                if (k == change_k && c.sp2 >= 0.0) { ctl.set_setpoint(c.sp2); sp = c.sp2; cooling = sp < tr_prev; }
+                const auto [tj_m, tr_m] = plant.read_sensors();
+                const ChannelCommand cmd = ctl.tick(tj_m, tr_m);
+                if (k > 0 && cmd.side != prev_side && prev_out_on) ok = false;
+                if (cmd.output_on && cmd.side == HeatSide::Tec && cmd.device_duty > 0.0 && !cmd.valve_open) ok = false;
+                prev_side = cmd.side;
+                prev_out_on = cmd.output_on;
+                const bool run = cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
+                if (run != prev_run) cmds++;
+                prev_run = run;
+                heat_only_run = ctl.heat_switch().heat_only() ? heat_only_run + 1 : 0;
+                if (heat_only_run > 122) ok = false;       // 「只许加热」最多到冷水机最短间隔（60 s）为止
+                plant.step(0.5, cmd);
+                if (k >= change_k && c.past_max < 1e8) worst_past = std::max(worst_past, cooling ? sp - tr_m : tr_m - sp);
+                tr_prev = tr_m;
+                if (k >= steps - 3600) worst_tail = std::max(worst_tail, std::fabs(tr_m - sp));
+            }
+            worst_cmds = std::max(worst_cmds, cmds);
+        }
+        ok = ok && worst_tail <= c.tail_max + 1e-6 && worst_past <= c.past_max + 1e-6 && worst_cmds <= c.chiller_cmds_max;
+        if (!ok) fails++;
+        std::printf("[%s] %-30s | past=%+.3fK | tail=%.3fK | 冷水机启停命令 %d 次\n",
+                    ok ? "PASS" : "FAIL", c.label, worst_past, worst_tail, worst_cmds);
+    }
+
+    std::printf(fails ? "\nEasyMax 闭环验收：%d 项未通过\n" : "\nEasyMax 闭环验收：全部 33 项通过！\n", fails);
     return fails ? 1 : 0;
 }

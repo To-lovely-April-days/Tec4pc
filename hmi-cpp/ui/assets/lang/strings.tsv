@@ -564,6 +564,7 @@ IP 地址填得不对	That IP address is not valid
 网关不能就是本机地址	The gateway cannot be this device's own address						
 正忙着，等一下再试	Busy right now — try again in a moment						
 不是一条合法的 json 命令	Not a valid JSON command						
+控制核心正在退出，不收命令了	The control core is shutting down and no longer accepts commands						
 触摸屏上关了「允许远程控制」，PC 只能看	Remote control is off on the touchscreen; the PC can only watch						
 通道只能是 1 或 2	The channel must be 1 or 2						
 Helm 正在控制这个工位（「{0}」）：步骤在 Helm 里改；要停就点「停止」	Helm is controlling this station (“{0}”): change steps in Helm; tap Stop to stop						
@@ -630,6 +631,7 @@ alarm_id 要是整数	alarm_id must be an integer
 正在检测，等它扫完	A scan is already running; wait for it to finish						
 这台机器上没有真串口可扫（仿真模式）	This machine has no real serial port to scan (simulation)						
 有通道正在控制中。检测要占住串口、会打断轮询，先把两个通道都停下来再检测	The scan needs the ports — stop both channels first						
+正在加料。检测的时候没人盯着加了多少，等加完、泵停了再检测	Dosing in progress. Nothing tracks the volume during a scan — wait until dosing ends and the pump has stopped						
 没给要改哪几台	No devices were given to change						
 设置里没有这些设备：{0}	Not in the settings: {0}						
 时间标记：	Time marker: 						
@@ -711,6 +713,7 @@ Tr 低于下限 {0} ℃（实测 {1} ℃）	Tr below the {0} ℃ limit (measured
 读不到温控器：	Cannot read the controller: 						
 连续读不到温控器，已停止控温	The controller stopped responding; control was stopped						
 温控器连续 {0} s 读不到，已停止控温	Temperature controller unreadable for {0} s — temperature control stopped						
+夹套温度连续 {0} s 读不到	No jacket reading for {0} s						
 写设备出错：	Error writing to the device: 						
 写冷却水出错：	Error writing the cooling water: 						
 泵号只能是 1 或 2	The pump must be 1 or 2						
@@ -1116,6 +1119,7 @@ TEC 制冷	TEC cooling
 怎么办：检查冷水机的串口线和电源；没好之前别开降温	What to do: check the chiller's cable and power; do not cool until fixed						
 怎么办：检查温控器的串口线和电源，连上了再确认	What to do: check the controller's cable and power, then acknowledge						
 怎么办：检查釜内探头的插头和串口线，读得到了再确认	What to do: check the reactor probe's plug and cable, then acknowledge						
+怎么办：检查夹套探头的插头和接线，读得到了再确认	What to do: check the jacket probe's plug and wiring, then acknowledge						
 怎么办：检查搅拌驱动器的串口线和电源，连上了再确认	What to do: check the stirrer drive's cable and power, then acknowledge						
 怎么办：检查 pH 变送器的串口线和电源，连上了再确认	What to do: check the pH transmitter's cable and power, then acknowledge						
 怎么办：检查进料系统的串口线和电源，连上了再确认	What to do: check the feed system's cable and power, then acknowledge						

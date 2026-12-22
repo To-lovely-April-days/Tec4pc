@@ -8,6 +8,7 @@
 #include "../io/modbus_rtu.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <map>
@@ -21,7 +22,7 @@ static int fails = 0;
 // 一台什么都答应的假从站：保持寄存器和线圈各一张表，写了就记住，读就原样给
 struct Slave {
     std::map<int, uint16_t> regs;
-    bool coils[16] = {false};
+    std::map<int, bool> coils;
     std::vector<int> coil_writes;      // 被 FC05 写过的线圈号（按次序）
     int fc0f = 0;                      // 收到过几次「多路一起写」
     bool violated = false;             // 出现过加热棒和 TEC 同时合着
@@ -33,6 +34,7 @@ struct Slave {
         else if (q[1] == 0x06) { regs[addr] = uint16_t(n); r.insert(r.end(), q.begin() + 2, q.begin() + 6); }
         else if (q[1] == 0x05) { coils[addr] = q[4] == 0xFF; coil_writes.push_back(addr); r.insert(r.end(), q.begin() + 2, q.begin() + 6);
                                  if ((coils[0] && coils[7]) || (coils[1] && coils[6])) violated = true; }
+        else if (q[1] == 0x01) { uint8_t b = 0; for (int i = 0; i < n && i < 8; i++) if (coils.count(addr + i) && coils[addr + i]) b |= uint8_t(1 << i); r.push_back(1); r.push_back(b); }
         else if (q[1] == 0x0F) { fc0f++; r.insert(r.end(), q.begin() + 2, q.begin() + 6); }
         const uint16_t c = modbus_crc(r.data(), r.size()); r.push_back(uint8_t(c)); r.push_back(uint8_t(c >> 8));
         return r;
@@ -113,7 +115,7 @@ int main() {
     CHECK(s3.snapshot().ch[0].running && s3.alarms().empty());
     fh.r.tr[0] = 80.6;                               // 釜内超上限：这一拍就停，出一条报警
     s3.step(); s3.step();
-    CHECK(!s3.snapshot().ch[0].running && fh.ended == 1);
+    CHECK(!s3.snapshot().ch[0].running && fh.ended == 2);          // 开机头一拍闲着的那个工位先关过一遍，加上这一次
     { auto al = s3.alarms(); CHECK(al.size() == 1 && !al[0].acked && al[0].ch == 0 && al[0].title.find("Tr 超过上限 80.0") != std::string::npos); s3.ack_alarm(al[0].id); }
     CHECK(s3.alarms()[0].acked);
     // 冷媒过热：只在这一路正用 TEC 制冷时才跳；没在制冷（加热中）水温再高也不管
@@ -365,6 +367,206 @@ int main() {
         sh.cv.notify_all();
         th.join();
         CHECK(!st.snapshot().ch[0].running);         // 那条「停」也真生效了
+    }
+
+    // 停控的时候冷水机要是还转着：先停冷水机，水阀等它停稳（30 s）再关。
+    // 停了以后控制器不再走节拍，这一条得由整机这一层守着——点「停止控温」、联锁停机都走这里
+    {
+        struct WaterHw : ReactorHardware {
+            ReactorReadings r;
+            bool valve = false, chiller = false;
+            ReactorReadings read() override { return r; }
+            void begin_control(int) override {}
+            void apply(int, const ChannelCommand&) override {}
+            void end_control(int) override {}
+            void set_water(bool v, bool c) override { valve = v; chiller = c; }
+        } wh;
+        wh.r.tj[0] = wh.r.tj[1] = 25; wh.r.tr[0] = 25.0; wh.r.tr[1] = 25.0;
+        Station st(wh, table, cfg);
+        const auto close_after = [&] {               // 从停冷水机算起，过了多少秒水阀才关
+            int n = 0;
+            while (wh.valve && n < 200) { st.step(); CHECK(!wh.chiller); n++; }
+            return n * 0.5;
+        };
+        st.start(0, ControlMode::Jacket, -10.0);
+        for (int i = 0; i < 40; i++) st.step();
+        CHECK(wh.valve && wh.chiller);
+        st.stop(0);
+        st.step();
+        CHECK(wh.valve && !wh.chiller);              // 冷水机停了，水阀还开着
+        CHECK(st.snapshot().valve_open);             // 屏上看到的也是还开着
+        const double s1 = close_after();
+        CHECK(s1 >= 30.0 && s1 <= 31.0);
+
+        // 等关阀的这段时间里另一个工位又要制冷：接着用，不会被这边关掉
+        st.start(0, ControlMode::Jacket, -10.0);
+        for (int i = 0; i < 40; i++) st.step();
+        st.stop(0);
+        for (int i = 0; i < 10; i++) st.step();
+        st.start(1, ControlMode::Jacket, -10.0);
+        for (int i = 0; i < 100; i++) { st.step(); CHECK(wh.valve); }
+        CHECK(wh.chiller);
+        st.stop(1);
+        st.step();
+        const double s2 = close_after();
+        CHECK(s2 >= 30.0 && s2 <= 31.0);
+
+        // 两个工位的停稳时间设得不一样：水路是共用的，按长的那个来
+        ChannelConfig slow = cfg; slow.sw.chiller_stop_delay_s = 45.0;
+        st.set_channel_config(1, slow);
+        st.start(0, ControlMode::Jacket, -10.0);
+        for (int i = 0; i < 40; i++) st.step();
+        st.stop(0);
+        st.step();
+        const double s3 = close_after();
+        CHECK(s3 >= 45.0 && s3 <= 46.0);
+    }
+
+    // ── 正在制冷时又「开始」一次（序列从低温步走到下一个温度步就是这样）、开始完马上停、探头断线 ──
+    // 真的硬件绑定层 + 三台假从站。盯着看：两只继电器从不同时合着；关输出到动继电器至少 1 s；
+    // 停了就真的没有输出；TEC 在出力时冷水机必须在转、水阀必须开着；水阀在冷水机停了 30 s 以后才关
+    {
+        struct Rig {
+            Slave tc, io, ch;
+            bool mute_tc = false, mute_io = false, mute_ch = false, lost_or_mute_ch = false;      // 最后一个：冷水机掉过线，停得晚几秒
+            bool lost_io = false, lost_ch = false, deaf_tc = false;     // 照做了但应答丢了；温控器读得到、写不进
+            bool chiller_on = false;
+            int stops = 0, k = 0, off_k = -100, stop_k = -100;
+            FakeSerial s1, s2, s3; ModbusRtu m1, m2, m3; Rd105 rd; Io8r relay; Chiller chiller;
+            RealReactorHardware hw;
+            Station st;
+            Rig(const GainTable& t, const ChannelConfig& c)
+                : s1([this](const std::vector<uint8_t>& q) { return mute_tc || (deaf_tc && q[1] == 0x10) ? std::vector<uint8_t>{} : on_tc(q); }),
+                  s2([this](const std::vector<uint8_t>& q) { if (mute_io) return std::vector<uint8_t>{}; auto r = on_io(q); return lost_io ? std::vector<uint8_t>{} : r; }),
+                  s3([this](const std::vector<uint8_t>& q) { if (mute_ch) return std::vector<uint8_t>{}; auto r = on_ch(q); return lost_ch ? std::vector<uint8_t>{} : r; }),
+                  m1(s1, 1, 5), m2(s2, 1, 5), m3(s3, 1, 5), rd(m1), relay(m2), chiller(m3), hw(rd, relay, nullptr, &chiller), st(hw, t, c) {
+                for (ModbusRtu* m : {&m1, &m2, &m3}) { m->inter_frame_gap_ms = 0; m->timeout_retries = 0; }
+                tj(25.0);
+            }
+            void raw(long long v) { for (int b : {0x1002, 0x2002}) { const auto e = rd105::encode_regs(rd105::RegType::I32, v); for (size_t i = 0; i < e.size(); i++) tc.regs[b + int(i)] = e[i]; } }
+            void tj(double v) { raw(std::llround(v * 1e5)); }
+            void tj_lost() { raw(rd105::kSensorNotConnectedRaw); }
+            bool enabled() { return tc.regs[0x1100] != 0; }
+            double duty() { std::vector<uint16_t> r; for (int i = 0; i < 4; i++) r.push_back(tc.regs[0x1103 + i]); return rd105::decode_regs(rd105::RegType::I64, r) / 20000.0; }
+            std::vector<uint8_t> on_tc(const std::vector<uint8_t>& q) {
+                const bool was = enabled(); auto r = tc.answer(q);
+                if (was && !enabled()) off_k = k;
+                return r;
+            }
+            std::vector<uint8_t> on_io(const std::vector<uint8_t>& q) {
+                const bool h = io.coils[0], c = io.coils[7], v = io.coils[4]; auto r = io.answer(q);
+                if ((!h && io.coils[0]) || (!c && io.coils[7])) CHECK(!enabled() && k - off_k >= 2);     // 合继电器：输出关着，而且关了至少 1 s
+                if (v && !io.coils[4]) CHECK(!chiller_on && k - stop_k >= 50 + (lost_or_mute_ch ? 0 : 10));                            // 关阀：冷水机停了至少 30 s
+                return r;
+            }
+            std::vector<uint8_t> on_ch(const std::vector<uint8_t>& q) {
+                const int a = q[2] << 8 | q[3];
+                if ((q[1] == 0x05 && a == 0x200) || (q[1] == 0x06 && a == 0x200 && q[5] == 0x72)) chiller_on = true;
+                if ((q[1] == 0x05 && a == 0x201) || (q[1] == 0x06 && a == 0x200 && q[5] == 0x70)) { if (chiller_on) { stops++; stop_k = k; } chiller_on = false; }
+                return ch.answer(q);
+            }
+            void step(int n = 1) {
+                for (int i = 0; i < n; i++, k++) {
+                    st.step();
+                    CHECK(!io.violated);
+                    if (io.coils[7] && enabled() && duty() > 0) CHECK(io.coils[4] && chiller_on);          // TEC 出力就得有水
+                }
+            }
+            bool all_off() { return !io.coils[0] && !io.coils[7] && !enabled() && duty() == 0.0; }
+            void cool() { st.start(0, ControlMode::Jacket, -30.0); step(40); CHECK(io.coils[7] && enabled() && duty() > 50); }
+        };
+        { Rig r(table, cfg); r.cool();                                  // 制冷 → 升温
+          r.st.start(0, ControlMode::Jacket, 50.0); r.step(20);
+          CHECK(r.io.coils[0] && !r.io.coils[7] && r.enabled() && r.duty() < 0);
+          r.step(60); CHECK(!r.io.coils[4]); }
+        { Rig r(table, cfg); r.cool();                                  // 制冷 → 更冷
+          r.st.start(0, ControlMode::Jacket, -35.0); r.step(40);
+          CHECK(!r.io.coils[0] && r.io.coils[7] && r.duty() > 50); }
+        { Rig r(table, cfg); r.st.start(0, ControlMode::Jacket, 50.0); r.step(10);      // 停了马上又开始
+          r.st.stop(0); r.step(); CHECK(r.all_off());
+          r.st.start(0, ControlMode::Jacket, 50.0); r.step(6); CHECK(r.io.coils[0] && r.duty() < 0); }
+        { Rig r(table, cfg); r.cool();                                  // 又开始一次，一拍都没走就停
+          r.st.start(0, ControlMode::Jacket, -20.0); r.st.stop(0); r.step(2);
+          CHECK(!r.st.snapshot().ch[0].running); CHECK(r.all_off());
+          r.step(70); CHECK(r.all_off() && !r.io.coils[4]); }
+        { Rig r(table, cfg); r.cool();                                  // 又开始一次，头一拍就碰上联锁
+          r.st.start(0, ControlMode::Jacket, -20.0); r.tj(-60.0); r.step(2);
+          CHECK(!r.st.snapshot().ch[0].running && r.st.alarms().size() == 1); CHECK(r.all_off()); }
+        { Rig r(table, cfg); r.cool();                                  // 又开始一次的时候温控器不答话：停控了但关不掉输出，水就不能停
+          r.st.start(0, ControlMode::Jacket, -20.0); r.mute_tc = true; r.step(100);
+          CHECK(!r.st.snapshot().ch[0].running); CHECK(r.io.coils[4] && r.chiller_on);
+          r.mute_tc = false; r.step(2); CHECK(r.all_off() && !r.chiller_on);
+          r.step(70); CHECK(!r.io.coils[4]); }
+        { Rig r(table, cfg); r.cool();                                  // 夹套探头断了：3 s 后停控、报警；接回去报警自己了结
+          r.tj_lost(); r.step(5); CHECK(r.st.snapshot().ch[0].running && r.st.alarms().empty() && r.stops == 0);
+          r.step(1); CHECK(!r.st.snapshot().ch[0].running && r.all_off());
+          const auto al = r.st.alarms();
+          CHECK(al.size() == 1 && al[0].key == "sensor:tj:1" && al[0].stopped && !al[0].cleared && al[0].title == "夹套温度连续 3.0 s 读不到");
+          r.step(70); CHECK(!r.io.coils[4] && r.st.alarms().size() == 1);
+          r.tj(25.0); r.step(); CHECK(r.st.alarms()[0].cleared); }
+        { Rig r(table, cfg); r.cool();                                  // 偶尔漏一拍读数：什么都不该动，冷水机不停
+          for (int i = 0; i < 5; i++) { r.mute_tc = true; r.step(); r.mute_tc = false; r.step(9); r.tj_lost(); r.step(); r.tj(25.0); r.step(9); }
+          CHECK(r.stops == 0 && r.st.snapshot().ch[0].running && r.st.alarms().empty()); }
+        { Rig r(table, cfg); r.cool();                                  // 扳继电器那一下继电器模块没答话：恢复以后照样不会两只都合着
+          r.st.start(0, ControlMode::Jacket, 50.0); r.step(2); r.mute_io = true; r.step(3); r.mute_io = false; r.step(10);
+          CHECK(r.io.coils[0] && !r.io.coils[7]); }
+        // ── 命令送到了、应答丢了：记着的和实际的不一样，也不能就此不发了 ──
+        { Rig r(table, cfg); r.st.start(0, ControlMode::Jacket, 50.0); r.step(10);      // 停控时断继电器的应答丢了，马上又加热：继电器要重新合上
+          r.st.stop(0); r.lost_io = true; r.step(); r.lost_io = false;
+          r.st.start(0, ControlMode::Jacket, 50.0); r.step(10);
+          CHECK(r.io.coils[0] && r.enabled() && r.duty() < 0); }
+        { Rig r(table, cfg); r.cool();                                  // 关水阀的应答丢了，马上又制冷：阀要重新打开
+          r.st.stop(0); r.step(60); CHECK(r.io.coils[4]);
+          r.lost_io = true; for (int i = 0; i < 4 && r.io.coils[4]; i++) r.step(); r.lost_io = false; CHECK(!r.io.coils[4]);
+          r.st.start(0, ControlMode::Jacket, -30.0); r.step(40);
+          CHECK(r.io.coils[4] && r.chiller_on && r.duty() > 50); }
+        { Rig r(table, cfg); r.step(70);                                // 开冷水机的应答丢了，马上停：停冷水机那一句照样要发
+          r.st.start(0, ControlMode::Jacket, -30.0); r.lost_ch = true; for (int i = 0; i < 40 && !r.chiller_on; i++) r.step(); CHECK(r.chiller_on);
+          r.lost_ch = false; r.st.stop(0); r.step(80);
+          CHECK(!r.chiller_on && !r.io.coils[4]); }
+        { Rig r(table, cfg); r.cool();                                  // 停冷水机的应答丢了，马上又制冷：冷水机要重新开
+          r.st.stop(0); r.lost_ch = true; for (int i = 0; i < 4 && r.chiller_on; i++) r.step(); r.lost_ch = false; CHECK(!r.chiller_on);
+          r.st.start(0, ControlMode::Jacket, -30.0); r.step(40); CHECK(r.chiller_on && r.duty() > 50); }
+        { Rig r(table, cfg); r.cool();                                  // 停的时候冷水机正好掉线 3 s：恢复了马上停掉，不能拖到和关阀撞在一起
+          r.st.stop(0); r.mute_ch = r.lost_or_mute_ch = true; r.step(6); r.mute_ch = false; r.step(6); CHECK(!r.chiller_on && r.io.coils[4]);
+          for (int i = 0; i < 70; i++) { r.st.step(); r.k++; if (!r.io.coils[4]) break; } CHECK(!r.io.coils[4] && r.k - r.stop_k >= 50); }
+        { Rig r(table, cfg); r.st.start(0, ControlMode::Jacket, -30.0); r.mute_io = true; r.step(9); r.mute_io = false;       // 继电器模块晚了 4.5 s 才答话：从阀真打开算起，照样通够 5 s 水
+          int open_k = -1; for (int i = 0; i < 60; i++) { r.step(); if (open_k < 0 && r.io.coils[4]) open_k = r.k; if (r.io.coils[7] && r.enabled() && r.duty() > 0) { CHECK(r.k - open_k >= 11); break; } }
+          CHECK(open_k >= 0 && r.duty() > 0); r.step(20); CHECK(r.duty() > 50); }
+        { Rig r(table, cfg); r.cool();                                  // 换到加热时关输出写不进去：TEC 还在出力，水要一直留着
+          r.deaf_tc = true; r.st.set_setpoint(0, 60.0); r.step(100);
+          CHECK(r.enabled() && r.io.coils[7] && r.io.coils[4] && r.chiller_on);
+          r.deaf_tc = false; r.step(20); CHECK(r.io.coils[0] && !r.io.coils[7]); }
+        for (int n = 0; n < 30; n++) {                                  // 冷热切换当中关输出那一句有一拍没写成：1 s 从真关掉算起（on_io 里盯着）
+            { Rig r(table, cfg); r.st.start(0, ControlMode::Jacket, 50.0); r.step(10); r.st.set_setpoint(0, -30.0); r.step(n); r.deaf_tc = true; r.step(); r.deaf_tc = false; r.step(60); CHECK(r.io.coils[7] && r.duty() > 0); }
+            { Rig r(table, cfg); r.cool(); r.st.set_setpoint(0, 50.0); r.step(n); r.deaf_tc = true; r.step(); r.deaf_tc = false; r.step(40); CHECK(r.io.coils[0] && r.duty() < 0); }
+        }
+        { Rig r(table, cfg); r.mute_tc = true; r.step(10);              // 温控器早就不答话了又点开始：3 s 内停掉、报警，等它回来不许自己热起来
+          r.st.start(0, ControlMode::Jacket, 50.0); r.step(7);
+          CHECK(!r.st.snapshot().ch[0].running && r.st.alarms().size() == 1 && r.st.alarms()[0].key == "comm:rd105");
+          r.mute_tc = false; r.step(20); CHECK(r.all_off()); }
+        { Rig r(table, cfg); r.cool();                                  // 程序被杀掉，新起来的关不掉输出：上一次的水原样留着，关掉以后才停
+          RealReactorHardware hw2(r.rd, r.relay, nullptr, &r.chiller);
+          Station again(hw2, table, cfg);
+          r.deaf_tc = true; for (int i = 0; i < 90; i++) { again.step(); r.k++; }
+          CHECK(r.enabled() && r.io.coils[4] && r.chiller_on);
+          r.deaf_tc = false; again.step(); r.k++; CHECK(r.all_off() && !r.chiller_on && again.water_settling());
+          for (int i = 0; i < 70; i++) { again.step(); r.k++; }
+          CHECK(!r.io.coils[4] && !again.water_settling()); }
+        { Rig r(table, cfg); r.cool();                                  // 程序被杀掉，新起来的头 3 s 冷水机正好掉线：恢复了马上停掉，水阀从那时候算起再等 30 s
+          RealReactorHardware hw2(r.rd, r.relay, nullptr, &r.chiller);
+          Station again(hw2, table, cfg);
+          r.mute_ch = true; for (int i = 0; i < 6; i++) { again.step(); r.k++; }
+          r.mute_ch = false; for (int i = 0; i < 6; i++) { again.step(); r.k++; } CHECK(!r.chiller_on && r.io.coils[4]);
+          for (int i = 0; i < 80; i++) { again.step(); r.k++; } CHECK(!r.io.coils[4]); }
+        { Rig r(table, cfg); r.step(2); CHECK(!r.hw.water_settling()); }        // 水阀本来就关着：不用等那 30 s
+        { Rig r(table, cfg); r.cool();                                  // 程序被杀掉，设备还开着；新起来的头一拍就把两路都关掉，水阀等冷水机停稳
+          RealReactorHardware hw2(r.rd, r.relay, nullptr, &r.chiller);
+          Station again(hw2, table, cfg);
+          again.step(); r.k++;
+          CHECK(r.all_off() && !r.chiller_on && r.io.coils[4]);
+          for (int i = 0; i < 70; i++) { again.step(); r.k++; }
+          CHECK(!r.io.coils[4]); CHECK(!r.io.violated); }
     }
 
     std::printf(fails ? "\n%d 项失败\n" : "整机节拍与硬件绑定：全部通过\n", fails);

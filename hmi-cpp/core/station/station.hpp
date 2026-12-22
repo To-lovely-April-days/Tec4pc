@@ -68,7 +68,7 @@ struct Alarm {
     int id = 0;
     double t = 0;           // 控制核心的时间（开机以来的秒数）。重启前报的那些按墙上的钟折算过来，可能是负的
     int ch = 0;             // 0 / 1；−1 = 整机（比如温控器整个读不到）
-    std::string key;        // 稳定的键：ot:1、ut:2、ot:tj:1、sensor:tr:1、comm:rd105 …
+    std::string key;        // 稳定的键：ot:1、ut:2、ot:tj:1、sensor:tr:1、sensor:tj:1、comm:rd105 …
     std::string title;      // 填好数的中文，如「Tr 超过上限 180.0 ℃（实测 180.6 ℃）」。记录和日志用这一份
     // 同一句话的「原句 + 数」两件：触摸屏换了别的语言时，界面拿原句去查词表，再把数填回去。
     // 核心自己不认得语言，只负责把原句和数分开交出去
@@ -125,6 +125,7 @@ public:
     std::vector<DeviceHealth> health() const;    // 各台设备这会儿通不通（「通信设置」页上每行的状态）
     void set_setpoint(int ch, double setpoint);
     void stop(int ch);
+    bool water_settling() const { return hw_.water_settling(); }      // 只许在跑 step() 的那个线程里问
     StationSnapshot snapshot() const;
     std::vector<StationEvent> take_events();
 
@@ -165,7 +166,16 @@ private:
     mutable std::mutex m_;
     StationSnapshot snap_;
     std::deque<StationEvent> events_;
-    bool begun_[2] = {false, false};
+    bool begun_[2] = {false, false};         // 这一次「开始」的初始化做过了没有
+    // 设备这一路上可能还在出力（还没成功关过）。和 begun_ 是两回事：正在控着时又开始一次，begun_ 清掉了，设备可还在出力。
+    // 开机时当它是 true：上一次程序要是被杀掉的，TEC 可能还开着，头一拍先关一遍
+    bool device_active_[2] = {true, true};
+    long starts_[2] = {0, 0};                // 第几次「开始」：写设备的时候没拿锁，中间又来一次开始要认得出来
+    bool last_valve_[2] = {false, false}, last_chiller_[2] = {false, false};   // 这一路上一次要的水：这一拍没读到数、或者输出还没关成，就照旧
+    int tj_missing_[2] = {0, 0};             // 在控的时候夹套连续几拍没有读数
+    // 开机以后这一路的输出确认关过没有。没确认之前，上一次留下的水（冷水机、水阀）原样不动
+    bool known_off_[2] = {false, false};
+    double chiller_last_run_ = -1e9;         // 冷水机最后一次还要它转的时刻：它停稳之前水阀不能关
     int fails_ = 0;
     long k_ = 0;
 };

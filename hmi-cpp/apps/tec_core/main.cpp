@@ -237,11 +237,29 @@ int main(int argc, char** argv) {
         std::this_thread::sleep_until(next);
     }
     // 退出前把两个通道都停掉，再跑两拍让「停」真正写到设备上
+    app.leave();
     // 第三个参数 "core"：事件日志里记成核心自己停的，不记成有人在触摸屏上点了停止
     app.handle("{\"cmd\":\"seq.end\",\"ch\":1}", false, "core"); app.handle("{\"cmd\":\"seq.end\",\"ch\":2}", false, "core");
     app.handle("{\"cmd\":\"temp.stop\",\"ch\":1}", false, "core"); app.handle("{\"cmd\":\"temp.stop\",\"ch\":2}", false, "core");
     app.tick(); app.tick();
     srv.stop();
+    // 冷水机要是刚停，等它停稳（30 s）、水阀关上再退：现在就走，阀没人关，重启的话新起来的那个又会马上把阀关掉、憋泵。
+    // 对外的口上面已经关了，上面的 leave() 也不让序列和 Helm 流程再把控温开起来。
+    // 按钟点走拍子（和上面的主循环一样）：真机一拍光串口就要两三百毫秒，每拍再另睡半秒的话，等的上限到了阀还没关。
+    // 最多等 90 s，设备不答话也不会卡死在这儿
+    if (app.water_open()) { std::printf("等冷水机停稳、水阀关上再退（约 30 秒）\n"); std::fflush(stdout); }
+    // 加料泵也要确认停了才走：关泵那一句没写成的话每秒重来一次，最多等 10 s
+    const auto pump_give_up = clock::now() + std::chrono::seconds(10);
+    next = clock::now() + period;
+    for (const auto give_up = clock::now() + std::chrono::seconds(90); (app.water_open() && clock::now() < give_up) || (app.pump_unsettled() && clock::now() < pump_give_up);) {
+        std::this_thread::sleep_until(next);
+        app.tick();
+        if (simhw) simhw->advance(app.period_s());
+        next += period;
+        if (next < clock::now()) next = clock::now();
+    }
+    if (app.pump_unsettled()) { std::printf("加料泵没有答话，不等了：泵可能还在转，去现场看一下\n"); std::fflush(stdout); }
+    if (app.water_open()) { std::printf("等了 90 秒水阀还没关上，不等了：冷却水阀可能还开着\n"); std::fflush(stdout); }
     if (g_restart) {
         // 串口要先真的关掉，新起来的那个才开得了（Windows 上串口是独占的）。
         // 这之后不能再碰 app 了——它手里攥着 real 里的那些设备

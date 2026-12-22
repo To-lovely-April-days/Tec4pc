@@ -60,6 +60,11 @@ void OuterLoop::reset(const OuterObs& o) {
         const double sp_final = o.sp_final.value_or(o.sp);
         const bool is_ramp = (o.sp_rate != 0.0) || (sp_final != o.sp);
         sp_step_size_ = std::fabs(sp_final - tr);
+        cooling_down_ = sp_final < tr - 1.0;
+        bias_slack_ = 2.0;
+        cool_stall_s_ = 0.0;
+        stall_released_ = false;
+        approaching_ = true;
         spf_prev_ = sp_final;
         if (!is_ramp && p_.fast.boost_max > 0.0 && (sp_final - tr) > 3.5) {
             stage_ = FastStage::Boost;
@@ -313,6 +318,15 @@ OuterOut OuterLoop::step_easymax(const OuterObs& o) {
     if (!o.first && spf_prev_ && std::fabs(sp_final - *spf_prev_) > 1e-6) {
         const double delta = sp_final - xr_;
         sp_step_size_ = std::fabs(delta);
+        cooling_down_ = delta < -1.0;
+        // 停住放开下限以后釜温还没动过，就分不清是放热还是没开搅拌，那时的 b 不能当成「认出来的放热」
+        const bool b_unproven = stall_released_ && tr.value_or(xr_) > tr_release_ - 0.3;
+        if (b_unproven) b_ = std::max(b_, bias_prior(xr_) - 2.0);
+        bias_slack_ = std::max(2.0, bias_prior(xr_) - b_);
+        cool_stall_s_ = 0.0;
+        stall_released_ = false;
+        approaching_ = true;
+        stall_s_ = 0.0;
         tr_anchor_ = tr.value_or(xr_);
         drive_int_ = 0.0;
         if (is_ramp) {
@@ -353,7 +367,9 @@ OuterOut OuterLoop::step_easymax(const OuterObs& o) {
         }
 
         // 在线积分能量平衡 τ̂ / tw 辨识（带未搅拌热停滞保护与降温初期釜壁滞后过渡保护）
-        if (tr && !is_ramp) {
+        // 只在奔向新目标的途中认：到过目标以后再偏出去是放热 / 加料，不是釜的响应，拿那一段算出来的 τ̂ 是错的
+        if (tr && std::fabs(sp - *tr) < 0.3) approaching_ = false;
+        if (tr && !is_ramp && approaching_) {
             const bool unstirred_stall = (std::fabs(o.tj - *tr) > 8.0) && (std::fabs(tr_rate_lp_) < 0.0020);
             stall_s_ = unstirred_stall ? (stall_s_ + dt) : std::max(0.0, stall_s_ - dt);
             if (stall_s_ >= 20.0) {
@@ -410,8 +426,37 @@ OuterOut OuterLoop::step_easymax(const OuterObs& o) {
             db_ff *= ff_gate;
         }
         b_ += db_ff + dt * (-c * w_b * eps);
-        if (tr && (*tr > sp + 1.0) && (tr_rate_lp_ <= 0.0005)) {
-            const double b_floor = bias_prior(xr_) - 2.0;
+        // 偏置下限只护着「按指令降温」这一段（防没开搅拌时 b 一路跌下去、一开搅拌就冲过冷）。
+        // 到过目标以后还拿它顶着 b，料一放热夹套目标就被抬高、加热棒顶上去，越放热越加热
+        if (tr && cooling_down_) {
+            if (tr_rate_lp_ > -0.0004) cool_stall_s_ += dt;
+            if (*tr <= sp_final + 1.0) {
+                cooling_down_ = false;
+            } else if (cool_stall_s_ >= 900.0) {
+                // 降温途中累计停住 15 min 还高出 1 K：当成料在放热，放开下限；这一段认出来的 τ̂ 是把放热算进去的，作废
+                cooling_down_ = false;
+                stall_released_ = true;
+                tr_release_ = *tr;
+                approaching_ = false;
+                tau_ = tau0_;
+                tw_ = tw0_;
+                k_ = calc_k();
+            }
+        }
+        if (tr && stall_released_) {
+            // 放开以后釜温又按「没有放热」该有的速度往下掉：刚才只是没开搅拌，把下限装回去
+            const double fall = (w2_ - *tr - bias_prior(xr_)) / tau_;
+            if (*tr <= sp_final) {
+                stall_released_ = false;
+            } else if (fall < -0.004 && tr_rate_lp_ < 0.6 * fall) {
+                stall_released_ = false;
+                cooling_down_ = *tr > sp_final + 1.0;
+                cool_stall_s_ = 0.0;
+                b_ = std::max(b_, bias_prior(xr_) - bias_slack_);
+            }
+        }
+        if (tr && cooling_down_ && (*tr > sp + 1.0) && (tr_rate_lp_ <= 0.0005)) {
+            const double b_floor = bias_prior(xr_) - bias_slack_;
             if (b_ < b_floor) b_ = b_floor;
         }
         b_ = std::max(-15.0, std::min(35.0, b_));

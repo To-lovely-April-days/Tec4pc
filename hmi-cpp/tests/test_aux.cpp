@@ -2,6 +2,7 @@
 #include "../core/station/aux_runner.hpp"
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 using namespace tec;
 static int fails = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("失败 %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -10,12 +11,14 @@ struct FakeAux : AuxHardware {
     double stir_set[2] = {0, 0}; double ph[2] = {7, 7}; bool ph_ok = true;
     double total[2] = {100, 200}, rate[2] = {0, 0}; bool on[2] = {false, false}; bool feed_ok = true; std::string alarm;
     int pump_writes = 0;
+    bool lost = false, dead = false;       // 照做了但应答丢了；根本没送到
+    void reply() { if (lost || dead) throw std::runtime_error("没等到应答"); }
     void set_stir(int ch, double rpm) override { stir_set[ch] = rpm; }
     StirReading read_stir(int ch) override { StirReading r; r.ok = true; r.rpm = stir_set[ch]; r.current_a = stir_set[ch] > 0 ? 0.8 : 0; return r; }
     PhReading read_ph(int ch) override { PhReading r; if (ph_ok) r.ph = ph[ch]; return r; }
     FeedReading read_feed() override { FeedReading r; r.ok = feed_ok; for (int i = 0; i < 2; i++) { r.total_ml[i] = total[i]; r.on[i] = on[i]; r.flow_ml_min[i] = on[i] ? rate[i] : 0; } r.alarm_text = alarm; return r; }
-    void set_pump_rate(int p, double v) override { rate[p - 1] = v; pump_writes++; }
-    void set_pump(int p, bool o) override { on[p - 1] = o; pump_writes++; }
+    void set_pump_rate(int p, double v) override { if (!dead) rate[p - 1] = v; pump_writes++; reply(); }
+    void set_pump(int p, bool o) override { if (!dead) on[p - 1] = o; pump_writes++; reply(); }
     void advance(double dt) { for (int i = 0; i < 2; i++) if (on[i]) total[i] += rate[i] * dt / 60.0; }   // 泵开着累计量就涨
 };
 
@@ -64,6 +67,17 @@ int main() {
     hw.ph[1] = 9.0; ph.max_volume_ml = 0.05; ph.hold_min = 1; CHECK(aux.start_dose(1, ph)); run(10);
     CHECK(!hw.on[1] && !aux.dose_done(1) && aux.snapshot().dose[1].dosed_ml >= 0.05);
     run(60); CHECK(aux.dose_done(1));
+    // 开泵的应答丢了：泵其实已经转起来，下一秒就得把它关掉，不能一直加下去
+    d.pump = 1; d.mode = DoseMode::Rate; d.volume_ml = 20; d.rate_ml_min = 5; CHECK(!aux.pump_unsettled());
+    CHECK(aux.start_dose(0, d)); run(2); aux.stop_dose(0); run(2);           // 先加一下，流量已经写过
+    CHECK(aux.start_dose(0, d)); hw.lost = true; run(1); CHECK(hw.on[0] && aux.dose_done(0) && aux.pump_unsettled());
+    hw.lost = false; run(1); CHECK(!hw.on[0] && !aux.pump_unsettled());
+    // 改流量的应答丢了：下一次加料要重新写流量
+    d.rate_ml_min = 50; CHECK(aux.start_dose(0, d)); hw.lost = true; run(1); hw.lost = false; run(1); CHECK(hw.rate[0] == 50 && !hw.on[0]);
+    d.rate_ml_min = 5; CHECK(aux.start_dose(0, d)); run(2); CHECK(hw.on[0] && hw.rate[0] == 5);
+    // 关泵没送到：一直算没停稳，每秒重来，通了就关
+    hw.dead = true; aux.stop_dose(0); run(3); CHECK(hw.on[0] && aux.pump_unsettled());
+    hw.dead = false; run(1); CHECK(!hw.on[0] && !aux.pump_unsettled());
     std::printf(fails ? "\n%d 项失败\n" : "搅拌 / pH / 加料运行层：全部通过\n", fails);
     return fails ? 1 : 0;
 }

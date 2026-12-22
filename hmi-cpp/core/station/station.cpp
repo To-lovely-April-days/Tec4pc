@@ -45,6 +45,8 @@ TuneStatus Station::tune_status(int ch) const {
 
 void Station::started_locked(int ch, const char* what) {
     begun_[ch] = false;              // 设备那边的开控动作放到下一拍在节拍线程里做：串口只让一个线程碰
+    starts_[ch]++;
+    tj_missing_[ch] = 0;
     tr_missing_since_[ch] = -1;
     tr_hist_[ch].clear();
     snap_.ch[ch].running = ctl_[ch].running();
@@ -259,6 +261,7 @@ void Station::check_cleared(bool ok, const ReactorReadings& r) {
             else if (a.key == "ot:tj:" + n) gone = !std::isnan(tj) && tj <= L.tj_max - 0.5;
             else if (a.key == "ut:tj:" + n) gone = !std::isnan(tj) && tj >= L.tj_min + 0.5;
             else if (a.key == "sensor:tr:" + n) gone = tr.has_value();
+            else if (a.key == "sensor:tj:" + n) gone = !std::isnan(tj);
             else if (a.key == "coolant:" + n) gone = r.coolant_c && *r.coolant_c <= L.tc_max - 0.5;
             else if (a.key == "chiller:" + n) gone = !chiller_down_;      // 冷水机又答话了
             else if (a.key == "rate:" + n) {
@@ -361,7 +364,9 @@ void Station::step() {
     // 这一拍要往设备上写什么：算出来先攒着，出了锁再写
     struct Act { bool begin = false, apply = false, end = false; ChannelCommand cmd; };
     Act act[2];
-    bool valve = false, chiller = false;
+    bool want_valve[2] = {false, false}, want_chiller[2] = {false, false}, before_valve[2], before_chiller[2];
+    long starts[2];
+    double t_now = 0, stop_delay = 0;
     {
         std::lock_guard<std::mutex> g(m_);
         const double t = k_ * cfg_[0].inner_period_s;
@@ -370,11 +375,12 @@ void Station::step() {
         else {
             fails_++;
             snap_.problem = std::string("读不到温控器：") + read_why;
-            if (fails_ == max_comm_failures) {
+            // 停过以后还是不答话、又有人点了开始：每满这么多拍再看一次，不能让它一直显示「在控温」，等设备回来又没人看着自己热起来
+            if (fails_ % max_comm_failures == 0) {
                 // 读不到温度还继续出力是不能接受的：停控。真有通道被这一下停掉，就报一条整机的报警——
                 // 原来只记一条事件，屏上看着就是「控温自己停了」，人不知道为什么（两个通道都闲着时不报，免得一开机没接线就弹窗）
                 const bool was = ctl_[0].running() || ctl_[1].running() || tuner_[0].active() || tuner_[1].active();
-                for (int ch = 0; ch < 2; ch++) stop_locked(ch, "连续读不到温控器，已停止控温");
+                if (was || fails_ == max_comm_failures) for (int ch = 0; ch < 2; ch++) stop_locked(ch, "连续读不到温控器，已停止控温");
                 if (was) raise_locked(-1, t, "comm:rd105", "温控器连续 {0} s 读不到，已停止控温", {f1(max_comm_failures * cfg_[0].inner_period_s)}, "停止控温，搅拌保持");
             }
         }
@@ -390,7 +396,14 @@ void Station::step() {
         for (int ch = 0; ch < 2; ch++) {
             ChannelSnapshot& s = snap_.ch[ch];
             if (ok) { s.tj = r.tj[ch]; s.tr = r.tr[ch]; }
-            if (ok && !std::isnan(r.tj[ch])) check_safety(ch, t, r);
+            if (ok && !std::isnan(r.tj[ch])) { tj_missing_[ch] = 0; check_safety(ch, t, r); }
+            else if (ok && (ctl_[ch].running() || tuner_[ch].active()) && ++tj_missing_[ch] >= max_comm_failures) {
+                // 温控器答话、可夹套探头断了：和读不到温控器一样，看不见温度就不能接着出力
+                trip(ch, t, "sensor:tj:" + std::to_string(ch + 1), "夹套温度连续 {0} s 读不到", {f1(max_comm_failures * cfg_[ch].inner_period_s)});
+            }
+            starts[ch] = starts_[ch];
+            before_valve[ch] = want_valve[ch] = last_valve_[ch];
+            before_chiller[ch] = want_chiller[ch] = last_chiller_[ch];
             const bool run = ctl_[ch].running();
             const bool tuning = tuner_[ch].active();
             if (run && ok && !std::isnan(r.tj[ch])) {
@@ -400,8 +413,8 @@ void Station::step() {
                 for (auto& n : cmd.notes) events_.push_back({t, ch, n});
                 s.jacket_sp = cmd.jacket_sp; s.duty = cmd.device_duty; s.side = cmd.side; s.output_on = cmd.output_on;
                 if (const OuterLoop* o = ctl_[ch].outer()) { s.b_hat = o->b(); s.tau_hat = o->tau(); s.boost = o->boost(); s.peak = o->peak(); }
-                valve = valve || cmd.valve_open;
-                chiller = chiller || cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
+                want_valve[ch] = cmd.valve_open;
+                want_chiller[ch] = cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
             } else if (tuning && ok && !std::isnan(r.tj[ch])) {
                 act[ch].begin = !begun_[ch];
                 const TuneStepOut ts = tuner_[ch].tick(cfg_[ch].inner_period_s, r.tj[ch], r.tr[ch]);
@@ -415,13 +428,15 @@ void Station::step() {
                 act[ch].apply = true; act[ch].cmd = cmd;
                 for (auto& n : ts.notes) events_.push_back({t, ch, n});
                 s.jacket_sp = cmd.jacket_sp; s.duty = cmd.device_duty; s.side = cmd.side; s.output_on = cmd.output_on;
-                valve = valve || cmd.valve_open;
-                chiller = chiller || cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
-            } else if (!run && !tuning && begun_[ch]) {
-                act[ch].end = true;          // 刚停下来的这一拍：关输出、断开这一路的两只继电器
+                want_valve[ch] = cmd.valve_open;
+                want_chiller[ch] = cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running;
+            } else if (!run && !tuning && device_active_[ch]) {
+                act[ch].end = true;          // 停了：关输出、断开这一路的两只继电器。没写成就下一拍再来，直到写成
                 s.duty = 0; s.output_on = false;
             }
-            // 在控但这一拍没读到数：什么都不写，设备保持上一拍的输出；连续读不到由上面的计数停控
+            // 在控但这一拍没读到数：什么都不写，设备保持上一拍的输出，水也照旧（不然漏一拍读数冷水机就停一下）；
+            // 连续读不到由上面的计数停控
+            if (act[ch].begin || act[ch].apply) device_active_[ch] = true;
             s.running = run;
             s.tuning = tuning;
             s.mode = ctl_[ch].mode();
@@ -434,30 +449,46 @@ void Station::step() {
             if (s.running && s.mode == ControlMode::Crystal) { s.profile = ctl_[ch].profile(); s.profile_start = ctl_[ch].profile_start(); }
             else s.profile.clear();
         }
+        t_now = t;
+        stop_delay = std::max(cfg_[0].sw.chiller_stop_delay_s, cfg_[1].sw.chiller_stop_delay_s);
         k_++;
     }
 
     // 往设备上写。出了锁，所以写的时候界面照样问得到状态、下得了命令
-    bool did_begin[2] = {false, false}, did_end[2] = {false, false};
+    bool did_begin[2] = {false, false}, did_end[2] = {false, false}, threw[2] = {false, false};
     std::string write_why;
     for (int ch = 0; ch < 2; ch++) {
         try {
             if (act[ch].begin) { hw_.begin_control(ch); did_begin[ch] = true; }
             if (act[ch].apply) hw_.apply(ch, act[ch].cmd);
             if (act[ch].end) { hw_.end_control(ch); did_end[ch] = true; }
-        } catch (const std::exception& e) { write_why = std::string("写设备出错：") + e.what(); }
+        } catch (const std::exception& e) { threw[ch] = true; write_why = std::string("写设备出错：") + e.what(); }
     }
+    // 两个工位谁要水都开。关水要等这一路的输出真关掉了：哪一句没写成（停控、又开始、换到加热棒），TEC 都可能还在出力，水就不能停
+    bool valve = false, chiller = false;
+    for (int ch = 0; ch < 2; ch++) {
+        if (did_end[ch]) want_valve[ch] = want_chiller[ch] = false;
+        if (threw[ch]) { want_valve[ch] = want_valve[ch] || before_valve[ch]; want_chiller[ch] = want_chiller[ch] || before_chiller[ch]; }
+        valve = valve || want_valve[ch];
+        chiller = chiller || want_chiller[ch];
+    }
+    // 通道一停控就不再走节拍，它自己那套「先停冷水机、停稳了再关阀」也跟着没了——在这里兜住，
+    // 不然点一下「停止控温」就是冷水机和水阀同一拍一起关，憋泵
+    if (chiller) chiller_last_run_ = t_now;
+    else if (t_now - chiller_last_run_ <= stop_delay) valve = true;
     bool water_ok = true;
-    try { hw_.set_water(valve, chiller); }
+    for (int ch = 0; ch < 2; ch++) if (did_begin[ch] || did_end[ch]) known_off_[ch] = true;
+    try { if (valve || (known_off_[0] && known_off_[1])) hw_.set_water(valve, chiller); }
     catch (const std::exception& e) { water_ok = false; write_why = std::string("写冷却水出错：") + e.what(); }
 
     std::lock_guard<std::mutex> g(m_);
     // 「开控动作做过了」只在真做成了的时候才记下：begin_control 抛了的话下一拍要重来。
-    // 这中间要是来了一条「开始控温」（它把 begun_ 清成 false），这里也不会把它盖掉——
-    // 只有这一拍真调过 begin_control 的通道才记，而那种情况下设备本来就已经初始化好了
+    // 这中间要是又来了一条「开始控温」，那一次的初始化还没做，不能记成做过了
     for (int ch = 0; ch < 2; ch++) {
-        if (did_begin[ch]) begun_[ch] = true;
-        if (did_end[ch]) begun_[ch] = false;
+        if (did_begin[ch] && starts_[ch] == starts[ch]) begun_[ch] = true;
+        if (did_end[ch]) { begun_[ch] = false; device_active_[ch] = false; }
+        last_valve_[ch] = want_valve[ch];
+        last_chiller_[ch] = want_chiller[ch];
     }
     if (water_ok) { snap_.valve_open = valve; snap_.chiller_run = chiller; }
     if (!write_why.empty()) { snap_.problem = write_why; snap_.comm_ok = false; }
@@ -476,6 +507,7 @@ void Station::run(const std::atomic<bool>& quit) {
     }
     stop(0); stop(1);
     step();                                   // 再跑一拍，把「停控」真正写到设备上
+    for (int i = 0; i < 80 && snapshot().valve_open; i++) { std::this_thread::sleep_for(period); step(); }   // 冷水机刚停：等它停稳、水阀关上再走
 }
 
 }  // namespace tec

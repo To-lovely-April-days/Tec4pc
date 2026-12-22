@@ -418,11 +418,12 @@ void refresh_trend(Ui& u, const json& c, int ci) {
     trend_fetch(ci);
     const bool run = c.value("running", false);
     const bool has_tr = c["tr"].is_number();
-    const double tj = c.value("tj", 0.0), tr = has_tr ? c["tr"].get<double>() : tj;
+    const bool has_tj = c["tj"].is_number();
+    const double tj = num_or(c, "tj", 0.0), tr = has_tr ? c["tr"].get<double>() : tj;
     u.set_text("tr.v.0", has_tr ? f1(tr) : "—");
-    u.set_text("tr.v.1", f1(tj));
+    u.set_text("tr.v.1", has_tj ? f1(tj) : "—");
     u.set_text("tr.v.2", run ? f1(c.value("tj_sp", 0.0)) : "—");
-    u.set_text("tr.v.3", has_tr ? f1(tr - tj) : "—");
+    u.set_text("tr.v.3", has_tr && has_tj ? f1(tr - tj) : "—");
     u.set_text("tr.v.4", c["ph"].is_number() ? f2(c["ph"].get<double>()) : "—");
     u.set_text("tr.v.5", f0(c["stir"].value("rpm", 0.0)));
     static const uint32_t colors[6] = {0xE5645A, 0x19B5A5, 0xF2A33A, 0x6B5BD6, 0x00B368, 0x8A96A3};

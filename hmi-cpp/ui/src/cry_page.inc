@@ -128,7 +128,7 @@ void refresh_cry(const json& c, int ci) {
     const bool view = !editing && mode[ci] == 3;
     auto vis = [](lv_obj_t* o, bool on) { if (on) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN); };
     vis(P.scr[0], view); vis(P.scr[1], editing);
-    const double tr = c["tr"].is_number() ? c["tr"].get<double>() : c.value("tj", 25.0);
+    const double tr = c["tr"].is_number() ? c["tr"].get<double>() : num_or(c, "tj", 25.0);
     cry_t0[ci] = run && c.contains("profile") && c["profile"].value("active", false) ? c["profile"].value("start", tr) : tr;
 
     if (view) {

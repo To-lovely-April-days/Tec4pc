@@ -93,6 +93,7 @@ std::string alarm_fix(const std::string& key) {
     if (key == "comm:chiller") return "怎么办：检查冷水机的串口线和电源；没好之前别开降温";
     if (key == "comm:rd105") return "怎么办：检查温控器的串口线和电源，连上了再确认";
     if (key == "comm:tr" || is("sensor:tr:")) return "怎么办：检查釜内探头的插头和串口线，读得到了再确认";
+    if (is("sensor:tj:")) return "怎么办：检查夹套探头的插头和接线，读得到了再确认";
     if (is("comm:stir")) return "怎么办：检查搅拌驱动器的串口线和电源，连上了再确认";
     if (is("comm:ph")) return "怎么办：检查 pH 变送器的串口线和电源，连上了再确认";
     if (key == "comm:feed") return "怎么办：检查进料系统的串口线和电源，连上了再确认";
@@ -167,8 +168,8 @@ void alarm_refresh() {
     if (ch < 1 || ch > 2) u.set_text("al.now", gone ? "这台设备已经恢复，确认就能继续" : "这台设备现在还是读不到");
     else if (st.contains("ch")) {
         const json& c = st["ch"][ch - 1];
-        u.set_text_raw("al.now", c["tr"].is_number() ? ui::fmt("现在实测：Tr {0} ℃　Tj {1} ℃", {f1(c["tr"].get<double>()), f1(c.value("tj", 0.0))})
-                                                       : ui::fmt("现在实测：Tj {0} ℃", {f1(c.value("tj", 0.0))}));
+        u.set_text_raw("al.now", c["tr"].is_number() ? ui::fmt("现在实测：Tr {0} ℃　Tj {1} ℃", {f1(c["tr"].get<double>()), f1_or(c, "tj")})
+                                                       : ui::fmt("现在实测：Tj {0} ℃", {f1_or(c, "tj")}));
     }
     u.show("al.all", na > 1);
     // 「全部确认」不在的时候，剩下那一个键挪到正中；在的时候回到设计稿里并排的位置

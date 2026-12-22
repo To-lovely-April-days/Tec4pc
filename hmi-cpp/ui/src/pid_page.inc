@@ -271,13 +271,14 @@ void tune_dlg_refresh() {
         bg(fill, ph == "done" ? 0x00B368 : ph == "failed" ? 0xE5484D : 0x00559C, 255);
     }
 
-    double tj = ts.value("tj", 0.0), tr_v = 0.0, rpm = 0.0;
+    std::string tj_s = f1_or(ts, "tj");
+    double tr_v = 0.0, rpm = 0.0;
     bool has_tr = ts.contains("tr") && ts["tr"].is_number();
     bool show_tr = true;
     if (st.is_object() && st.contains("ch") && st["ch"].size() > static_cast<size_t>(ci)) {
         const json& chj = st["ch"][ci];
         if (!active) {
-            tj = chj.value("tj", tj);
+            tj_s = f1_or(chj, "tj");
             has_tr = chj["tr"].is_number();
             if (has_tr) tr_v = chj["tr"].get<double>();
         } else if (has_tr) {
@@ -287,7 +288,7 @@ void tune_dlg_refresh() {
         show_tr = chj.value("show_tr", true);
     }
     u.set_text_raw("td.live1", ui::fmt("当前读数：夹套 Tj {0} ℃　·　釜内 Tr {1}　·　搅拌 {2} rpm",
-                                       {f1(tj), has_tr ? (f2(tr_v) + " ℃") : "—", f0(rpm)}));
+                                       {tj_s, has_tr ? (f2(tr_v) + " ℃") : "—", f0(rpm)}));
 
     const double duty = ts.value("duty", 0.0);
     const std::string act_s = !active ? ui::tr("待机")
@@ -536,7 +537,7 @@ void refresh_pid(Ui& u, const json& c, int ci) {
     if (tuning) {
         u.set_text_raw("pg.use.1", v.tune_st.value("note", ui::tr("正在执行两段式硬件自整定…")));
         u.set_text_raw("pg.use.2", ui::fmt("当前 Tj {0} ℃ · 出力 {1} %（{2}）",
-                                           {f1(c.value("tj", 0.0)), f0(std::fabs(duty)), ui::tr(duty > 0 ? "TEC 制冷" : duty < 0 ? "加热棒" : "零出力观察")}));
+                                           {f1_or(c, "tj"), f0(std::fabs(duty)), ui::tr(duty > 0 ? "TEC 制冷" : duty < 0 ? "加热棒" : "零出力观察")}));
     } else if (run) {
         u.set_text_raw("pg.use.1", pid_gains_text(v.rows, tj_sp));
         u.set_text_raw("pg.use.2", ui::fmt("夹套目标 {0} ℃ · 出力 {1} %（{2}）", {f1(tj_sp), f0(std::fabs(duty)), ui::tr(duty > 0 ? "TEC 制冷" : "加热棒")}));

@@ -42,6 +42,12 @@ public:
     // 记它是为了顶栏那块「PC 控制中 · 谁」的牌子：现场要一眼看出炉子这会儿听谁的（用户 2026-11-29）
     std::string handle(const std::string& line, bool remote, const std::string& from = std::string());
     double period_s() const { return cfg_[0].inner_period_s; }
+    bool water_open() const { return station_->snapshot().valve_open || station_->water_settling(); }     // 冷却水阀还开着没有：主程序退出前要等它关上
+    // 主程序要退出了：从这一刻起 tick 只管把设备停下来、等水阀关上，序列和 Helm 流程都不再往下走，
+    // 哪条路又让控温开起来了也立刻停掉。不这样的话，等关阀的这几十秒里 Helm 流程的「等重连」要是刚好到点，
+    // 会自己转去安全温度，程序跟着就退了，加热没人管
+    void leave() { leaving_ = true; }
+    bool pump_unsettled() const { return aux_->pump_unsettled(); }        // 加料泵还没确认停下来：退出前也要等
     const AppSettings& settings() const { return settings_; }
     // 触摸屏要不要先登录才能操作。真机上的主程序开着它；测试和「--no-login」不开，那时候和没有账号这回事之前一样。
     // 做成开关而不是写死：账号是 2026-12-01 才加的，原来那几百条测试都是不登录直接下命令的
@@ -130,6 +136,7 @@ private:
     };
     Scanner scan_;
     // 扫描期间串口全让给扫描了，这段时间一拍也不要去问设备（问了只会一路报读不到，还会白记一堆没用的点）
+    std::atomic<bool> leaving_{false};       // 主程序正在退出（见 leave()）
     std::atomic<bool> scanning_{false};
 
     void record(double t);
@@ -149,6 +156,7 @@ private:
     void watch_changes();
     // Helm 接管的那几个工位：电脑多久没说话了，该报警的报警、该自己收尾的收尾（每拍调，拿着 m_）
     void flow_watch(double t);
+    bool scan_blocked() const;                  // 有东西在跑，不许占串口做自动检测
     // 收尾：序列记成结束、停加料、转到这个流程的安全温度（尽快），搅拌不动。电脑断开太久和 Helm 走「中途停止」都走这里
     void flow_safe_stop(int c, double t, const std::string& why);
     nlohmann::json flow_json(int c, double t) const;

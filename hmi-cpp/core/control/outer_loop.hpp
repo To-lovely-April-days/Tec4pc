@@ -167,6 +167,12 @@ private:
     FastStage stage_ = FastStage::Hold;
     double w1_ = 0, w2_ = 0, w2_prev_ = 0;
     double b_ctrl_ = 0;
+    bool cooling_down_ = false;         // 正在按指令降温（目标比釜内低 1 K 以上，还没走到）
+    double bias_slack_ = 2.0;           // 降温途中 b 最多允许比起步表低多少（K）；改目标时已经认出放热的，按当时认出来的放宽
+    double cool_stall_s_ = 0;           // 降温途中釜温不再往下走的累计时间（s）
+    bool stall_released_ = false;       // 因为停住太久放开了 b 的下限，还没走到目标
+    double tr_release_ = 0;             // 放开那一刻的釜温
+    bool approaching_ = true;           // 改目标以来还没到过目标附近：只有这一段认 τ̂
     double tr_anchor_ = 0, drive_int_ = 0;
     std::optional<double> tr_prev_;
     double tr_rate_lp_ = 0, stall_s_ = 0;

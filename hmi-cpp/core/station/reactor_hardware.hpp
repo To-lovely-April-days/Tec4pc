@@ -35,10 +35,13 @@ class ReactorHardware {
 public:
     virtual ~ReactorHardware() = default;
     virtual ReactorReadings read() = 0;
-    virtual void begin_control(int ch) = 0;                         // ch：0 = 工位 A，1 = 工位 B
+    // ch：0 = 工位 A，1 = 工位 B。正在控着的时候又「开始」一次也走这里（序列换温度步就是这样）：设备上可能还在出力
+    virtual void begin_control(int ch) = 0;
     virtual void apply(int ch, const ChannelCommand& cmd) = 0;      // 每拍一次
     virtual void end_control(int ch) = 0;                           // 停控：输出关、这一路的加热棒和 TEC 继电器断开
     virtual void set_water(bool valve_open, bool chiller_run) = 0;  // 冷却水阀整机只有一只，两个工位谁要都开
+    // 刚开机、上一次留下的水阀还没处理完（等冷水机停稳再关）。这时候退出要接着等，不然阀没人关
+    virtual bool water_settling() const { return false; }
     // 这几台设备现在通不通（见 device_health.hpp）。默认什么都不报：测试里的假硬件不管这件事
     virtual std::vector<DeviceHealth> health() const { return {}; }
 };
@@ -66,18 +69,28 @@ public:
     void apply(int ch, const ChannelCommand& cmd) override;
     void end_control(int ch) override;
     void set_water(bool valve_open, bool chiller_run) override;
+    bool water_settling() const override { return valve_ == -1 && boot_wait_ > 0; }
     std::vector<DeviceHealth> health() const override;
 
 private:
     void relay(int index, bool closed);
+    void output_off(int ch);            // 占空比清 0、关输出
     Rd105& rd_;
     Io8r& io_;
     YudianProbe* yudian_;
     Chiller* chiller_;
     DoMap map_;
-    bool enabled_[2] = {false, false};
-    int side_[2] = {-1, -1};            // −1 两只都断着，0 加热棒合着，1 TEC 合着
-    int valve_ = -1, chiller_run_ = -1; // −1 = 还没写过
+    // 下面几个记的都是「设备现在是什么样」。写之前先改成「不知道」，写成了才记新的：应答丢了的时候设备可能已经照做了，
+    // 还按老样子记着的话，下一次要的刚好和老样子一样，这一句就再也不发了（显示在加热、继电器却断着；TEC 在出力、水阀却关着）
+    int enabled_[2] = {0, 0};           // 0 输出关着，1 开着，−1 不知道
+    int side_[2] = {-2, -2};            // −2 不知道（程序刚起来，上一次怎么走的不清楚），−1 两只都断着，0 加热棒合着，1 TEC 合着
+    int settle_[2] = {0, 0};            // 还要空过几拍才许动继电器：关了输出要等 1 s（0.5 s 一拍，空两拍）
+    int valve_ = -1, chiller_run_ = -1; // 0 关，1 开；水阀：−1 = 开机到现在还没写过，−2 = 写了没答话；冷水机：−1 = 不知道
+    int water_ticks_ = 0;               // 水阀确认打开以后过了几拍（0.5 s 一拍）
+    int chiller_want_ = -1;             // 上一次要冷水机停还是转
+    int chiller_tries_ = 0, chiller_next_ = 0;      // 刚变过以后还有几次不等「晾一会儿」的机会、隔几拍再试
+    bool boot_checked_ = false;
+    int boot_wait_ = 60;                // 开机后过这么多拍（0.5 s 一拍，共 30 s）才许写关阀
     int coolant_tick_ = 0;              // 冷水机水温不用每拍都读（它变得慢，串口也慢）：四拍读一次
     // 读不到的先晾 10 秒再问：釜内探头没接的时候，每拍都要为它白等两秒，控温循环就跑不到点上
     //（夹套那一路是温控器给的，不走这里；温控器和继电器是控温的命根子，不晾）

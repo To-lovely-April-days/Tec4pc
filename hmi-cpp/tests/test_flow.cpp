@@ -240,6 +240,43 @@ int main(int argc, char** argv) {
         }
         CHECK(begin >= 4 && steps >= 3 && lost >= 2 && back >= 1 && safe >= 2 && localn >= 2);
     }
+    // ── 主程序退出：等水阀关上的这段时间里，「等重连」到点了也不许自己把控温开起来 ──
+    {
+        const fs::path b2 = base / "leave";
+        fs::create_directories(b2, ec);
+        const std::string g2 = (b2 / "gains.csv").u8string();
+        fs::copy_file(fs_path(table), fs_path(g2), fs::copy_options::overwrite_existing);
+        struct PumpSim : SimHardware { bool on[3] = {false, false, false}; void set_pump(int p, bool v) override { on[p] = v; SimHardware::set_pump(p, v); } bool pump_on(int p) const { return on[p]; } } sim2;
+        CoreApp a2(sim2, sim2, (b2 / "data").u8string(), g2);
+        a2.open_serial = [](auto&&...) -> std::unique_ptr<SerialTransport> { throw std::runtime_error("测试里没有串口"); };       // 不给的话检测一律被拒，看不出是不是真拦住了
+        auto scan_says = [&](const char* why) { return a2.handle(R"({"cmd":"ports.scan"})", false).find(why) != std::string::npos; };
+        auto pc2 = [&](const json& q) { return json::parse(a2.handle(q.dump(), true, "10.0.0.9")); };
+        CHECK(pc2({{"cmd", "flow.begin"}, {"ch", 1}, {"name", "退出"}, {"safe_temp", 60}, {"reconnect_wait_s", 10}})["ok"] == true);
+        CHECK(pc2({{"cmd", "temp.start"}, {"ch", 1}, {"mode", "jacket"}, {"target", -10}})["ok"].is_boolean());
+        for (int i = 0; i < 60 && !a2.water_open(); i++) { a2.handle(R"({"cmd":"temp.start","ch":2,"mode":"jacket","target":-10})", false); for (int k = 0; k < 20; k++) { a2.tick(); sim2.advance(0.5); } }
+        CHECK(a2.water_open());
+        // 退出时手动加料也得停；上面那句 leave() 以后谁再下命令都不收
+        a2.handle(R"({"cmd":"dose.start","ch":2,"dose":{"pump":2,"mode":"rate","volume_ml":100,"rate_ml_min":5}})", false);
+        for (int k = 0; k < 4; k++) { a2.tick(); sim2.advance(0.5); }
+        CHECK(json::parse(a2.handle(R"({"cmd":"state"})", false))["ch"][1]["dose"]["active"] == true && sim2.pump_on(2));
+        CHECK(scan_says("控制中"));
+        // 只有加料在跑（两路都没控温）也不许检测；刚按了停、关泵那一句还没发出去也一样
+        a2.handle(R"({"cmd":"temp.stop","ch":2})", false); a2.handle(R"({"cmd":"flow.end","ch":1})", true, "10.0.0.9"); a2.handle(R"({"cmd":"temp.stop","ch":1})", false); a2.tick(); a2.tick();
+        CHECK(sim2.pump_on(2) && a2.pump_unsettled());
+        CHECK(scan_says("正在加料"));
+        a2.leave();
+        CHECK(pc2({{"cmd", "flow.step"}, {"ch", 1}, {"step", {{"kind", "wait"}, {"minutes", 1}}}})["ok"] == false);
+        CHECK(json::parse(a2.handle(R"({"cmd":"temp.start","ch":1,"mode":"jacket","target":50})", false))["ok"] == false);
+        a2.handle(R"({"cmd":"temp.stop","ch":1})", false, "core"); a2.handle(R"({"cmd":"temp.stop","ch":2})", false, "core");
+        a2.tick(); a2.tick(); CHECK(!sim2.pump_on(2) && !a2.pump_unsettled());
+        for (int i = 0; i < 400; i++) {                                  // 200 s：断线、等重连都早就到点了
+            a2.tick(); sim2.advance(0.5);
+            const json st = json::parse(a2.handle(R"({"cmd":"state"})", false));
+            CHECK(st["ch"][0]["running"] == false && st["ch"][1]["running"] == false);
+        }
+        CHECK(!a2.water_open());
+    }
+
     fs::remove_all(base, ec);
     if (fails) { std::printf("test_flow: %d 处没过\n", fails); return 1; }
     std::printf("test_flow: 全部通过\n");

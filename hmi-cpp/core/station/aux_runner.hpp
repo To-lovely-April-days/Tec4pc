@@ -64,6 +64,7 @@ public:
     bool dose_done(int ch) const;
     double dose_progress(int ch) const;
     AuxSnapshot snapshot() const;
+    bool pump_unsettled() const;                      // 叫过泵转、还没确认它停下来（在加料，或者关泵那一句没写成）
     void step(double t);                              // 每秒调一次
     // 搅拌 / pH / 进料现在通不通。控温节拍每拍取一次，交给 Station 去报警（报警表在那边）。
     // 和 step() 在同一个线程里调，所以不用锁
@@ -79,7 +80,8 @@ private:
     Job job_[2];
     bool stir_dirty_[2] = {false, false};
     double pump_rate_[3] = {0, -1, -1};
-    int pump_state_[3] = {0, -1, -1};
+    int pump_state_[3] = {0, -1, -1};                 // 0 停，1 转，−1 不知道（没写过，或者写了没答话）
+    bool pump_asked_[3] = {false, false, false};      // 叫它转过，还没确认停
 };
 
 // 序列引擎要的那组动作，接到整机上：控温走 Station，搅拌和加料走 AuxRunner

@@ -46,10 +46,18 @@ double AuxRunner::dose_progress(int ch) const {
 
 AuxSnapshot AuxRunner::snapshot() const { std::lock_guard<std::mutex> g(m_); return snap_; }
 
-// 只在状态真变了的时候写设备：每秒重复写同一个值没有意义，还多占总线
+bool AuxRunner::pump_unsettled() const { std::lock_guard<std::mutex> g(m_); return pump_asked_[1] || pump_asked_[2]; }
+
+// 只在状态真变了的时候写设备：每秒重复写同一个值没有意义，还多占总线。
+// 写之前先记成「不知道」：应答丢了的时候泵可能已经转起来了，还记着「停着」的话就再也没人去关它，会一直加下去
 void AuxRunner::pump(int p, bool on, double rate) {
-    if (on && std::fabs(pump_rate_[p] - rate) > 1e-9) { hw_.set_pump_rate(p, rate); pump_rate_[p] = rate; }
-    if (pump_state_[p] != (on ? 1 : 0)) { hw_.set_pump(p, on); pump_state_[p] = on ? 1 : 0; }
+    if (on && std::fabs(pump_rate_[p] - rate) > 1e-9) { pump_rate_[p] = -1; hw_.set_pump_rate(p, rate); pump_rate_[p] = rate; }
+    if (pump_state_[p] == (on ? 1 : 0)) return;
+    pump_state_[p] = -1;
+    if (on) pump_asked_[p] = true;
+    hw_.set_pump(p, on);
+    pump_state_[p] = on ? 1 : 0;
+    pump_asked_[p] = on;
 }
 
 void AuxRunner::step(double t) {
@@ -109,7 +117,7 @@ void AuxRunner::step(double t) {
     }
     // 没有任务在用的泵一律关着（包括被 stop_dose 停掉的）
     for (int p = 1; p <= 2; p++)
-        if (!used[p] && pump_state_[p] != 0) { try { hw_.set_pump(p, false); pump_state_[p] = 0; } catch (const std::exception&) {} }
+        if (!used[p]) { try { pump(p, false, 0); } catch (const std::exception&) {} }       // 没写成下一秒再来
 }
 
 // ── 序列引擎的动作接到整机上 ──

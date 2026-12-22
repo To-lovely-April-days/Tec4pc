@@ -163,7 +163,7 @@ void refresh_scheme(Ui& u) {
         SeqView& v = sv[ci];
         const std::string key = qs + "/" + std::to_string(q.value("count", 0));
         if (key != v.key) { seq_fetch(ci); v.key = key; }
-        if (!on && qs != "done") sc_t0[ci] = c["tr"].is_number() ? c["tr"].get<double>() : c.value("tj", 25.0);
+        if (!on && qs != "done") sc_t0[ci] = c["tr"].is_number() ? c["tr"].get<double>() : num_or(c, "tj", 25.0);
         const int ns = static_cast<int>(v.steps.size());
         const std::string run = c.contains("run") && c["run"].is_string() ? c["run"].get<std::string>() : "";
         u.set_text(id + ".name", ns == 0 ? "还没有序列" : on && !run.empty() ? run : !v.name.empty() ? v.name : "未命名序列");

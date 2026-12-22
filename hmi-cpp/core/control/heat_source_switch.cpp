@@ -116,15 +116,19 @@ void HeatSourceSwitch::begin_to_tec(double t, bool from_hold) {
     phase_ = Phase::Lead; seq_to_ = HeatSide::Tec; seq_until_ = lead_until_; seq_from_hold_ = from_hold; seq_fresh_ = false;
 }
 
-void HeatSourceSwitch::begin_switch(double t, HeatSide to) {
+void HeatSourceSwitch::begin_switch(double t, HeatSide to, bool keep_water) {
     enabled_ = false;
     const bool fh = phase_ != Phase::None ? seq_from_hold_ : false;
     phase_ = Phase::Switch; seq_to_ = to; seq_until_ = t + p_.switch_s; seq_from_hold_ = fh; seq_fresh_ = false;
-    if (to == HeatSide::Heater) release_water(t);
+    if (to == HeatSide::Heater && !keep_water) release_water(t);
+}
+
+bool HeatSourceSwitch::cold_start_too_soon(double t) const {
+    return cold_start_needed() && have_cold_start_ && t - last_cold_start_ < p_.chiller_min_gap_s;
 }
 
 bool HeatSourceSwitch::gate_tec(double t) {
-    if (cold_start_needed() && have_cold_start_ && t - last_cold_start_ < p_.chiller_min_gap_s) { hold(t); return false; }
+    if (cold_start_too_soon(t)) { hold(t); return false; }
     return true;
 }
 
@@ -162,7 +166,7 @@ void HeatSourceSwitch::post(double t, double demand) {
             } else {
                 have_heat_since_ = false;
             }
-            if (cold_start_needed() && have_cold_start_ && t - last_cold_start_ < p_.chiller_min_gap_s) return;
+            if (cold_start_too_soon(t)) return;
             holding_ = false;
             begin_to_tec(t, true);
             return;
@@ -177,16 +181,26 @@ void HeatSourceSwitch::post(double t, double demand) {
 void HeatSourceSwitch::post_coordinated(double t, double sp_cur, double tr_val, double tj, double tj_sp,
                                         double xr, double w2, double b_ctrl, double tw, double tau,
                                         double d_filt, double last_p_plus_i, double demand,
-                                        bool in_boost, bool in_brake) {
+                                        bool in_boost, bool in_brake, bool ramping) {
     const double err_j = tj_sp - tj;
     const double pred_110s_tr = xr + 110.0 * std::max(0.0, (w2 - xr - b_ctrl) / std::max(1.0, tau));
     const bool proactive_exo_cool = (!in_boost) && (tr_val > sp_cur - 0.30) && (pred_110s_tr > sp_cur + 0.04) && (err_j < -1.2);
     const bool active_cool_step = (tr_val > sp_cur + 0.45) && (tj_sp < sp_cur + b_ctrl - 0.70);
+    const bool near_ambient = p_.hold_water && tj_sp < p_.hold_water_tj_max + (hold_water_on_ ? 5.0 : 0.0);
+
+    // 目标变了（快速升温、或者最后要停的夹套温度离开了室温附近），前面「水收早了又得开」的教训就不算数了——在哪一侧都要忘
+    if (in_boost || sp_cur + b_ctrl >= p_.hold_water_tj_max + 5.0) { hold_water_keep_ = false; hold_water_released_ = -1e9; }
+
+    // 冷水机最短间隔一到就放开「只许加热」。不放开的话内环输出被卡在 ≥ 0，下面「demand < −2」永远不成立，再也回不到 TEC：
+    // 之后放热、甚至把目标往下调，都不会制冷
+    if (holding_ && !cold_start_too_soon(t)) { holding_ = false; heat_only_ = false; }
 
     if (phase_ != Phase::None) {
+        over_since_ = under_since_ = -1;
         if (phase_ == Phase::Lead) {
+            // 等水这 5 s 之后的确认，必须比下面「要 TEC」的门槛松：比它严就会请求一次撤一次，水阀和冷水机来回启停、TEC 一直接不上
             const bool want_cool = in_brake || proactive_exo_cool || active_cool_step || seq_fresh_ || seq_from_hold_ ||
-                                   (!in_boost && err_j < -1.5 && demand < -2.0);
+                                   (!in_boost && err_j < -0.3 && demand < -1.0);
             if (t >= seq_until_) {
                 if (want_cool) {
                     begin_switch(t, HeatSide::Tec);
@@ -223,16 +237,27 @@ void HeatSourceSwitch::post_coordinated(double t, double sp_cur, double tr_val, 
             dwell_req = active_cool_step ? 2.0 : 3.0;
         }
 
+        // 上面的门槛看的是夹套偏差，加热棒零出力时它只有釜温误差的两倍多，差一点够不着就会永远停在 +0.3 ~ +0.5 K。
+        // 室温附近改按时间看：釜内一直偏热就先通水，通着水还压不住才合 TEC
+        if (!near_ambient || ramping || in_boost || in_brake || demand > 1.0 || xr < sp_cur + 0.5 * p_.over_k) over_since_ = -1;
+        else if (over_since_ < 0 && demand <= 0.0 && xr > sp_cur + p_.over_k && err_j < -0.10) over_since_ = t;
+        const double over_s = over_since_ < 0 ? 0.0 : t - over_since_;
+        const bool gliding = xr + (1.0 - std::exp(-p_.glide_s / std::max(1.0, tau))) * std::min(0.0, w2 - xr - b_ctrl) < sp_cur;
+        tick_hold_water(t, over_s, demand, near_ambient, in_boost, want_tec, gliding);
+        const bool over_with_water = hold_water_on_ && err_j < -0.2 && over_s >= p_.over_to_tec_s && t - hold_water_since_ >= p_.over_to_tec_s;
+        if (over_with_water) { want_tec = true; dwell_req = 0.5; }
+
         if (want_tec) {
             if (sign_side_ != 1) { sign_side_ = 1; sign_since_ = t; }
             if (t - sign_since_ >= dwell_req - 1e-9) {
-                if (cold_start_needed() && have_cold_start_ && (t - last_cold_start_ < p_.chiller_min_gap_s)) {
+                if (cold_start_too_soon(t)) {
                     if (!holding_) hold(t);
                 } else {
                     holding_ = false;
+                    hold_water_on_ = false;          // 要接 TEC 了：水归切换序列管
                     ensure_water(t);
                     phase_ = Phase::Lead; seq_to_ = HeatSide::Tec; seq_until_ = lead_until_;
-                    seq_from_hold_ = false; seq_fresh_ = (in_brake || proactive_exo_cool || active_cool_step);
+                    seq_from_hold_ = false; seq_fresh_ = (in_brake || proactive_exo_cool || active_cool_step || over_with_water);
                 }
             }
         } else {
@@ -263,14 +288,45 @@ void HeatSourceSwitch::post_coordinated(double t, double sp_cur, double tr_val, 
             dwell_h = 2.0;
         }
 
+        // 室温附近：釜内持续偏冷就早点回加热棒（上面那条要偏到 −0.16 K 才够得着），而且水接着通，不停冷水机、不关阀
+        // 看的是最后要停在哪儿（目标 + 偏置 = 稳住以后的夹套温度）：往 40 ℃ 降的途中夹套目标也会低过 28 ℃，那不是室温附近保温
+        const bool keep_water = p_.hold_water && !ramping && tj_sp < p_.keep_water_tj_max && sp_cur + b_ctrl < p_.hold_water_tj_max && !in_brake;
+        const bool under = keep_water && demand >= 0.0 && xr < sp_cur - p_.under_k && err_j > 0.08;
+        if (!under) under_since_ = -1;
+        else if (under_since_ < 0) under_since_ = t;
+        if (under && t - under_since_ >= 20.0) { want_heater = true; dwell_h = 0.5; }
+
         if (want_heater) {
             if (sign_side_ != 0) { sign_side_ = 0; sign_since_ = t; }
             if (t - sign_since_ >= dwell_h - 1e-9) {
-                begin_switch(t, HeatSide::Heater);
+                begin_switch(t, HeatSide::Heater, keep_water);
+                if (keep_water) { hold_water_on_ = true; hold_water_since_ = t; hold_water_release_since_ = -1; }
             }
         } else {
             sign_side_ = -1;
         }
+    }
+}
+
+// 室温附近保温时的常开水：该通时通上，用不着了再收。只在加热棒侧、没有切换序列在走的时候调
+void HeatSourceSwitch::tick_hold_water(double t, double over_s, double demand, bool near_ambient, bool in_boost, bool want_tec, bool gliding) {
+    if (!hold_water_on_) {
+        if (over_s < (gliding ? p_.glide_wait_s : p_.hold_water_on_s) || want_tec || cold_start_too_soon(t)) return;
+        if (t - hold_water_released_ < p_.hold_water_reopen_s) hold_water_keep_ = true;
+        hold_water_on_ = true; hold_water_since_ = t; hold_water_release_since_ = -1;
+        lead_until_ = t + p_.water_lead_s;           // 紧接着就要合 TEC 的话，照样等够通水时间
+        open_water(t);
+        events_.push_back({t, "冷却水阀打开（室温附近保温，水常开，加热棒细调）"});
+        return;
+    }
+    const bool surplus = !near_ambient || (demand > p_.hold_water_release_pct && !hold_water_keep_);
+    if (!surplus) hold_water_release_since_ = -1;
+    else if (hold_water_release_since_ < 0) hold_water_release_since_ = t;
+    if (in_boost || (hold_water_release_since_ >= 0 && t - hold_water_release_since_ > p_.hold_water_release_s)) {
+        if (in_boost || !near_ambient) hold_water_keep_ = false;     // 目标变了，前面的教训不算数了
+        else hold_water_released_ = t;
+        hold_water_on_ = false;
+        release_water(t);
     }
 }
 
