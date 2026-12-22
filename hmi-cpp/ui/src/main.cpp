@@ -644,7 +644,6 @@ struct App {
         // 控制核心掉了（程序退了、网线拔了）：屏上不能一直挂着最后那组读数装作还在跑。
         // 连丢三次（一秒半）就把状态清掉，自动切到「未连上控制核心」那一屏（用户 2026-11-25：核心掉了不会提醒）
         else if (++poll_fail >= 3) st = json();
-        login_idle_check();
         // 连上以后问一次：上次用的是哪种语言。只问一次，换语言时自己会存
         if (!lang_loaded && connected) {
             const json cfg = ask({{"cmd", "settings.get"}});

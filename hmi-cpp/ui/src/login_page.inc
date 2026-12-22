@@ -145,16 +145,6 @@ void umenu_show(bool open) {
 // 把登录页上输到一半的东西清掉（登上了、锁屏了、注销了都要清：下一个人不该看见上一个人输的）
 void login_clear() { lgv.id.clear(); lgv.pw.clear(); lgv.err.clear(); }
 
-// 没人碰屏幕这么久就自动锁屏（毫秒）。锁屏只是把人请出去，设备照常运行
-static constexpr uint32_t kIdleLockMs = 10 * 60 * 1000;
-void login_idle_check() {
-    if (!login_applies() || !login_user().is_object()) return;
-    if (lv_display_get_inactive_time(nullptr) < kIdleLockMs) return;
-    ask({{"cmd", "auth.lock"}, {"auto", true}});
-    umenu_show(false);
-    login_clear(); lgv.old.clear(); lgv.switching = false; lgv.view_only = false;
-}
-
 bool login_action(const std::string& a) {
     if (a == "user:menu") {
         if (!login_applies()) return true;

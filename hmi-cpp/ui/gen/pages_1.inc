@@ -10810,14 +10810,14 @@ static void build_Login(lv_obj_t* scr, Ui& ui) {
 }
 
 static void build_UserMenuDlg(lv_obj_t* scr, Ui& ui) {
-    static lv_obj_t* o[48];
-    static lv_obj_t* t[48];
+    static lv_obj_t* o[45];
+    static lv_obj_t* t[45];
     (void)t;
     o[0] = mk(scr, 0, 0, 1280, 720, 1);
     o[1] = mk(o[0], 0, 0, 1280, 720, 0);
     bg(o[1], 0x0A1E3C, 107);
     ui.reg_act(o[1], "um:close");
-    o[2] = mk(o[0], 928, 66, 340, 368, 1);
+    o[2] = mk(o[0], 928, 66, 340, 324, 1);
     bg(o[2], 0xFFFFFF, 255);
     lv_obj_set_style_radius(o[2], 14, 0);
     lv_obj_set_style_clip_corner(o[2], true, 0);
@@ -10882,9 +10882,6 @@ static void build_UserMenuDlg(lv_obj_t* scr, Ui& ui) {
     t[42] = txta(o[41], 0, 8, 'l', "回到登录页；设备照常运行", 400, 13, 0x8792A0, 255, 0, 0);
     o[43] = mk(o[36], 286, 29, 0, 0, 0);
     im(o[36], 299, 18, "A:assets/img/UserMenuDlg_8_1.png");
-    o[45] = mk(o[2], 0, 324, 340, 44, 0);
-    bg(o[45], 0xF3F7FC, 255);
-    t[46] = txta(o[45], 20, 22, 'l', "10 分钟没人碰屏幕会自动锁屏", 400, 13, 0x8792A0, 255, 0, 0);
 }
 
 static void build_Files(lv_obj_t* scr, Ui& ui) {

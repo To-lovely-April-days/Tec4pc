@@ -370,7 +370,6 @@ Tj 夹套	Tj jacket
 先输原来的密码，再输两遍新的	Current password, then the new one twice						
 注销	Sign out						
 回到登录页；设备照常运行	Back to sign-in; the device keeps running						
-10 分钟没人碰屏幕会自动锁屏	Locks after 10 minutes without touch						
 配方库	Recipes						
 配方库 · 6 个	Recipes · 6						
 5 步 · 3 h 30 min	5 steps · 3 h 30 min						
@@ -1293,6 +1292,7 @@ Helm 控制	Helm control
 {0} 根手指　·　间距 {1} px	{0} fingers　·　{1} px apart						
 
 # 下面这些界面上已经没有了，留着免得以后改回来又要重翻；要清掉直接删行
+# 10 分钟没人碰屏幕会自动锁屏	Locks after 10 minutes without touch						
 # 未连上控制核心	Not connected to the control core						
 # 机器上的控制核心（tec_core）是不是在运行	Check whether the control core (tec_core) is running on this machine						
 # 地址和端口对不对，网络通不通	Check the address and port, and that the network is up						
