@@ -53,6 +53,29 @@ struct FastParams {
     double t_switch_nom = 7.0;       // 驻留 + 通水先导 + 继电器死区的标称切换时间（s）
     double t_chiller_nom = 24.0;     // 冷水机水路建立标称时间（s）
 
+    // 夹套自己散热：每比室温高 1 K，每秒凉多少（K/s）。2026-12-22 那台实测 0.0003；
+    // 估大了会以为刹得住，收得太晚就冲过头（按 0.0012 算，60 ℃ 能冲过 1 ~ 2 K）
+    double passive_k = 0.0003;
+    // 夹套越热 TEC 降得越快：rc_nom 是 35 ~ 60 ℃ 量的，70 ℃ 以上每高 1 K 再加这么多倍（同一台 150 ℃ 实测约 0.16 K/s，是低处的两倍）
+    double hot_brake_k = 0.004;
+    // 刹完车还差零点几度的那一段：按「这么多秒补完」给夹套加量；0 = 不加，按原来的力度慢慢爬。
+    // 只用到第一次走到离目标 land_done_k 以内，之后恢复原来的力度，稳住以后不放大读数跳动
+    double land_s = 300.0;
+    double land_done_k = 0.06;
+    // 釜温比模型预计的升得快（偏置估高了，或者料在放热）就少加、不加：读数持续偏高到跳动幅度的这么多倍时完全不加。
+    // 没有这一条，偏置估高和放热时会冲过 0.15 ~ 0.19 ℃（test_easymax 第 11、14 项）
+    double land_bias_k = 2.0;
+
+    // 读数跳动大就放慢：夹套比釜热得多时，探头会扫到一股股热液，读数跳零点几度而釜温没动。
+    // 照单全收会把夹套压下去甚至误切 TEC，釜温反被压低（硅油 135 ℃ 实测、仿真都见过）。
+    // 靠近目标时按跳动大小放慢观测器；读数持续偏在一边（真放热 / 加冷料）自动恢复原速
+    double noise_slow_max = 4.0;  // 最多放慢几倍；1 = 关掉
+    double noise_ref = 0.010;     // 跳动（标准差，K）超过这么多才开始放慢
+    double noise_avg_s = 400.0;   // 跳动大小按这么久平均（s）
+    double noise_near = 1.0;      // 离目标这么近（K）以内才放慢，升降温途中不受影响
+    double noise_bias_s = 60.0;   // 「持续偏在一边」看这么久的平均（s）
+    double noise_bias_k = 2.0;    // 这个平均超过跳动的几倍，就当成釜温真的变了
+
     // 维持温差的起步表（增益表里「稳态偏置」列）
     std::function<double(double)> bias_start;
 };
@@ -130,6 +153,7 @@ public:
     double rj() const { return rj_; }
     double peak() const { return peak_; }
     double boost() const { return boost_; }
+    double noise_sd() const { return nz_sd_; }   // 釜内读数的跳动（标准差，K）
 
 private:
     std::optional<double> reading(const OuterObs& o);
@@ -146,6 +170,7 @@ private:
     double u_base_easymax(double sp, double xr_val, double b_val) const;
     double predict_ballistic_peak(const OuterObs& o, double sp, double b_est, double slope_scale) const;
     OuterOut step_easymax(const OuterObs& o);
+    double noise_slowdown(double eps, double dist, double dt);   // 这一拍观测器放慢几倍（≥ 1）
 
     OuterParams p_;
     double tau0_, tau_, tw0_, tw_, k_;
@@ -180,6 +205,10 @@ private:
     double sp_step_size_ = 0;
     std::optional<double> tj_prev_;
     double rj_ = 0, peak_ = 0, boost_ = 0;
+    bool landing_ = true;               // 改目标以来还没走到离目标 land_done_k 以内
+    // 读数跳动
+    std::deque<double> nz_hist_;
+    double nz_dt_ = 0, nz_sd_ = 0, nz_bias_ = 0;
 };
 
 }  // namespace tec

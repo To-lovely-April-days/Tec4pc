@@ -209,7 +209,8 @@ void CoreApp::check_tune_done(double t) {
                 station_->locked([&] { table_[c] = t_new; });
             }
             ChannelTuneParams& tn = settings_.tune[c];
-            if (!ts.result->cool_weak) tn.rc_nom = ts.result->rc_nom;      // 制冷没量准的那次，刹车速率也不算数
+            // 制冷偏弱的那次只许往慢里改：高估刹车能力会收得太晚、冲过头；低估只是早点收、慢几分钟
+            tn.rc_nom = ts.result->cool_weak ? std::min(tn.rc_nom, ts.result->rc_nom) : ts.result->rc_nom;
             tn.heater_mom_gain = ts.result->heater_mom_gain;
             if (ts.result->outer_identified) {
                 tn.tw = ts.result->tw;

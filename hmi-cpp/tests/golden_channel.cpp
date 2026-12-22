@@ -32,6 +32,11 @@ int main(int argc, char** argv) {
         }
         tec::ChannelConfig cfg;
         cfg.outer.fast.enabled = true;
+        // 参考数据是加下面这几条以前算的，对拍时按老值；这几条由 test_hold_noise、test_easymax 管
+        cfg.outer.fast.noise_slow_max = 1.0;
+        cfg.outer.fast.passive_k = 0.0012;
+        cfg.outer.fast.hot_brake_k = 0.0;
+        cfg.outer.fast.land_s = 0.0;
         cfg.outer.fast.bias_start = [&table](double t) { return table.steady_bias_at(t).value_or(0.0); };
         tec::ChannelController ch(table, cfg);
         long n = 0, bad = 0;

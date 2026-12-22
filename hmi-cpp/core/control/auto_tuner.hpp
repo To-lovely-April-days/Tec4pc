@@ -53,7 +53,7 @@ struct TuneResult {
     double tw = 35.0;                   // 实测夹套→釜壁热滞后（s）
     double tau = 880.0;                 // 实测釜内时间常数（s）
     double outer_rmse = 0.0;            // 外环模型全段拟合残差（K）
-    bool cool_weak = false;             // 制冷弱得不像话（多半是冷水机没转）：制冷那一半没采用，加热比和刹车速率沿用原来的
+    bool cool_weak = false;             // 制冷弱得不像话（多半是冷水机没转）：制冷那一半没采用，加热比沿用原来的，刹车速率取原来和这次里慢的那个
     std::string summary;                // 整定结果简述
 };
 

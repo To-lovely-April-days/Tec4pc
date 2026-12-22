@@ -45,6 +45,8 @@ void OuterLoop::reset(const OuterObs& o) {
     boost_ = 0;
     peak_ = tr;
     heater_mom_ = 0;
+    nz_hist_.clear();
+    nz_dt_ = nz_sd_ = nz_bias_ = 0;
 
     if (p_.fast.enabled) {
         const double prior = bias_prior(tr);
@@ -65,6 +67,7 @@ void OuterLoop::reset(const OuterObs& o) {
         cool_stall_s_ = 0.0;
         stall_released_ = false;
         approaching_ = true;
+        landing_ = true;
         spf_prev_ = sp_final;
         if (!is_ramp && p_.fast.boost_max > 0.0 && (sp_final - tr) > 3.5) {
             stage_ = FastStage::Boost;
@@ -248,7 +251,13 @@ double OuterLoop::u_base_easymax(double sp, double xr_val, double b_val) const {
     const double km = k_ - 1.0;
     const double km_cool = std::min(1.25, km);
     const double pu = p_.fast.rho_fast * tau_ / k_;
-    const double g_val = e <= 0.0 ? (km_cool * e) : (pu > 1e-9 ? pu * std::tanh(km * e / pu) : 0.0);
+    const bool land = p_.fast.land_s > 0.0 && landing_ && stage_ == FastStage::Hold;
+    double km_heat = km;
+    if (land) {
+        const double ahead = std::max(0.0, nz_bias_) / (p_.fast.land_bias_k * std::max(0.004, nz_sd_));
+        km_heat += std::max(0.0, 1.0 - ahead) * std::max(0.0, tau_ / p_.fast.land_s - km);
+    }
+    const double g_val = e <= 0.0 ? (km_cool * e) : (pu > 1e-9 ? pu * std::tanh(km_heat * e / pu) : 0.0);
     return u_ss + g_val;
 }
 
@@ -277,12 +286,12 @@ double OuterLoop::predict_ballistic_peak(const OuterObs& o, double sp, double b_
         const double b_cur = b0 + slope_scale * (bias_prior(T) - tab0);
         if (t < t_sw) {
             const double step_m = mom_left * (1.0 - std::exp(-dt / 14.0));
-            Tj += step_m - 0.0010 * std::max(0.0, Tj - 24.0) * dt;
+            Tj += step_m - std::min(0.0010, f.passive_k) * std::max(0.0, Tj - 24.0) * dt;
             mom_left -= step_m;
         } else {
-            const double rc_inst = f.rc_nom * std::max(0.52, std::min(1.28, (Tj + 10.0) / 62.0));
+            const double rc_inst = f.rc_nom * (std::max(0.52, std::min(1.28, (Tj + 10.0) / 62.0)) + f.hot_brake_k * std::max(0.0, std::min(Tj, 160.0) - 69.4));
             const double cool_frac = (t - t_sw) >= t_ch ? 1.0 : (0.18 + 0.82 * ((t - t_sw) / std::max(1.0, t_ch)));
-            const double passive = 0.0012 * std::max(0.0, Tj - 24.0);
+            const double passive = f.passive_k * std::max(0.0, Tj - 24.0);
             const double tj_aim = sp + b_cur;
             const double d_track = (tj_aim - Tj) / 14.0 * dt;
             Tj += std::max(-(rc_inst * cool_frac + passive) * dt, d_track);
@@ -297,6 +306,26 @@ double OuterLoop::predict_ballistic_peak(const OuterObs& o, double sp, double b_
         }
     }
     return peak;
+}
+
+double OuterLoop::noise_slowdown(double eps, double dist, double dt) {
+    const FastParams& f = p_.fast;
+    nz_bias_ += (eps - nz_bias_) * (1.0 - std::exp(-dt / f.noise_bias_s));
+    nz_dt_ += dt;
+    if (nz_dt_ >= 5.0 - 1e-9) {
+        // 隔半分钟左右取三点做二阶差分：匀速漂移抵消掉，只剩跳动。单次最多涨到现值的 3 倍，一个坏点抬不动它
+        nz_hist_.push_back(eps_lp_);
+        if (nz_hist_.size() > 13) nz_hist_.pop_front();
+        if (nz_hist_.size() == 13) {
+            const double d = 0.51 * std::fabs(nz_hist_[12] - 2.0 * nz_hist_[6] + nz_hist_[0]);   // 0.51 = √(π/2) ÷ √6：平均绝对值换成标准差
+            nz_sd_ += (std::min(d, 3.0 * nz_sd_ + 0.03) - nz_sd_) * (1.0 - std::exp(-nz_dt_ / f.noise_avg_s));
+        }
+        nz_dt_ = 0;
+    }
+    const double want = std::min(f.noise_slow_max, std::max(1.0, nz_sd_ / f.noise_ref));
+    const double q = nz_bias_ / std::max(1e-3, f.noise_bias_k * nz_sd_);
+    const double r = dist / f.noise_near;
+    return 1.0 + (want - 1.0) / ((1.0 + q * q * q * q) * (1.0 + r * r * r * r));
 }
 
 OuterOut OuterLoop::step_easymax(const OuterObs& o) {
@@ -326,6 +355,7 @@ OuterOut OuterLoop::step_easymax(const OuterObs& o) {
         cool_stall_s_ = 0.0;
         stall_released_ = false;
         approaching_ = true;
+        landing_ = true;
         stall_s_ = 0.0;
         tr_anchor_ = tr.value_or(xr_);
         drive_int_ = 0.0;
@@ -405,7 +435,8 @@ OuterOut OuterLoop::step_easymax(const OuterObs& o) {
         const double calm_blend = 1.0 / (1.0 + calm_err * calm_err);
         const double calm_eff = calm_blend;
 
-        const double to_base = f.to_calm * calm_eff + f.to_boost * (1.0 - calm_eff);
+        const double slow = tr ? noise_slowdown(eps, sp - xr_, dt) : 1.0;
+        const double to_base = f.to_calm * slow * calm_eff + f.to_boost * (1.0 - calm_eff);
         const double to = std::max(f.to_min_fast, to_base / (1.0 + (eps_lp_ / f.eps0_fast) * (eps_lp_ / f.eps0_fast)));
         to_eff_ = to;
 
@@ -461,6 +492,8 @@ OuterOut OuterLoop::step_easymax(const OuterObs& o) {
         }
         b_ = std::max(-15.0, std::min(35.0, b_));
     }
+
+    if (is_ramp || std::fabs(sp_final - xr_) < f.land_done_k) landing_ = false;   // 走斜坡时有前馈，不用这个
 
     const double b_exo_drop = (1.0 - w_b) * std::min(6.0, 12.0 * std::max(0.0, eps_lp_ - 0.025));
     b_ctrl_ = b_ - b_exo_drop;

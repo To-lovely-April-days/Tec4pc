@@ -254,6 +254,10 @@ add_executable(test_net_config tests/test_net_config.cpp)
 target_link_libraries(test_net_config PRIVATE tec_core_lib)
 add_test(NAME test_net_config COMMAND test_net_config ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
 
+add_executable(test_hold_noise tests/test_hold_noise.cpp)
+target_link_libraries(test_hold_noise PRIVATE tec_core_lib)
+add_test(NAME test_hold_noise COMMAND test_hold_noise ${CMAKE_CURRENT_SOURCE_DIR}/testdata/probe-noise-oil.csv)
+
 add_executable(test_easymax tests/test_easymax.cpp)
 target_link_libraries(test_easymax PRIVATE tec_core_lib)
 add_test(NAME test_easymax COMMAND test_easymax ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)

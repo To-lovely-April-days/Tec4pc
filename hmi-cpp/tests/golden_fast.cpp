@@ -33,6 +33,11 @@ int main(int argc, char** argv) {
         }
         tec::OuterParams p;
         p.fast.enabled = true;
+        // 参考数据是加下面这几条以前算的，对拍时按老值；这几条由 test_hold_noise 管
+        p.fast.noise_slow_max = 1.0;
+        p.fast.passive_k = 0.0012;
+        p.fast.hot_brake_k = 0.0;
+        p.fast.land_s = 0.0;
         p.fast.bias_start = [&table](double t) { return table.steady_bias_at(t).value_or(0.0); };
         tec::OuterLoop est(p);
         long n = 0, bad = 0;
