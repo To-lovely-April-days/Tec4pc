@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <random>
 #include <vector>
 
@@ -39,7 +40,12 @@ public:
         wq_.push_back({0.0, tj0});
     }
 
-    double bias_true(double tr) const { return std::max(0.4, 0.9 + 0.06 * (tr - 25.0)); }
+    // 稳住时夹套比釜内高多少。水每度 0.06 K；100 cSt 硅油 0.17 K（2026-12-22 现场：134 ℃ 差 20 K）
+    double bias_slope = 0.06;
+    double tec_k = 0.185;           // TEC 满功率（K/s）
+    double chilled = 1.0;           // 冷水机在转时的水流效果；0.08 = 只有自来水那点流动，等于冷水机没转
+    double tau_default = 880.0;
+    double bias_true(double tr) const { return std::max(0.4, 0.9 + bias_slope * (tr - 25.0)); }
 
     std::pair<double, double> read_sensors() {
         std::normal_distribution<double> nj(0.0, 0.010);
@@ -49,7 +55,8 @@ public:
         return {tj_m, tr_m};
     }
 
-    void step(double dt, double device_duty, bool output_on, bool side_is_tec, bool valve_open, bool chiller_run, double tau_r = 880.0) {
+    void step(double dt, double device_duty, bool output_on, bool side_is_tec, bool valve_open, bool chiller_run, double tau_r = -1.0) {
+        if (tau_r < 0.0) tau_r = tau_default;
         t_ += dt;
         const double h = 0.5 * dt;
         for (int s = 0; s < 2; s++) {
@@ -62,7 +69,7 @@ public:
             const double heater_pct = (output_on && !side_is_tec) ? std::max(0.0, -duty_) : 0.0;
             const double tec_pct = (output_on && side_is_tec) ? std::max(0.0, duty_) : 0.0;
 
-            const double w_tgt = (valve_open && chiller_run) ? 1.0 : (valve_open ? 0.08 : 0.0);
+            const double w_tgt = (valve_open && chiller_run) ? chilled : (valve_open ? 0.08 : 0.0);
             water_flow_ += (w_tgt - water_flow_) * (1.0 - std::exp(-h / 16.0));
 
             const double tc = t_ - (1 - s) * h;
@@ -77,7 +84,7 @@ public:
             const double dt_opp = std::max(0.0, tsink_ - tj_);
             const double cop = u_tec > 1e-4 ? std::max(0.0, 1.0 - dt_opp / 64.0) : 0.0;
             const double hot_assist = 1.0 + 0.002 * std::max(0.0, std::min(80.0, tj_ - tsink_));
-            const double q_peltier = 0.185 * u_tec * (tj_ < tsink_ ? cop : hot_assist);
+            const double q_peltier = tec_k * u_tec * (tj_ < tsink_ ? cop : hot_assist);
             const double q_joule = 0.11 * u_tec * u_tec;
             const double q_fourier = 0.00048 * (1.0 + 1.8 * water_flow_) * (tj_ - tsink_);
 
@@ -222,6 +229,59 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ── 1.5 硅油：高温下夹套要比釜内高得多，这个斜率得认出来（2026-12-22 现场：按水的斜率推，134 ℃ 差 20 K 只估 8 K） ──
+    {
+        RealDryBlockPlant plant(24.0, 24.8, 101);
+        plant.bias_slope = 0.17; plant.tau_default = 1180.0;
+        AutoTuner tuner;
+        TuneOptions opt;
+        opt.t_high = 100.0; opt.t_low = 10.0; opt.heat_duty = 60.0; opt.cool_duty = 80.0;
+        tuner.start(opt, seed_table, 35.0, 880.0);
+        for (int k = 0; k < 9000 && tuner.active(); k++) {
+            const auto [tj_m, tr_m] = plant.read_sensors();
+            const TuneStepOut cmd = tuner.tick(0.5, tj_m, tr_m);
+            plant.step(0.5, cmd.device_duty, cmd.output_on, cmd.side == HeatSide::Tec, cmd.valve_open,
+                       cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running);
+        }
+        const TuneStatus st = tuner.status();
+        CHECK(st.phase == TunePhase::Done && st.result.has_value());
+        if (st.result) {
+            const TuneResult& R = *st.result;
+            const GainTable tb(R.rows);
+            const double b135 = tb.steady_bias_hot(135.0).value_or(0.0);
+            std::printf("[硅油] outer=%d tau=%.0f 135 ℃ 温差：认出 %.1f K，真的 %.1f K\n", R.outer_identified ? 1 : 0, R.tau, b135, plant.bias_true(135.0));
+            CHECK(!R.cool_weak && R.outer_identified && R.tau > 950.0 && R.tau < 1450.0);
+            CHECK(std::fabs(b135 - plant.bias_true(135.0)) < 4.0);
+            // 加热比照实测的制冷曲线来：越冷越吃力，一路往上；量到过的温度不许顶到 4.5
+            for (size_t i = 1; i < R.rows.size(); i++) CHECK(*R.rows[i].heat_ratio <= *R.rows[i - 1].heat_ratio + 1e-9);
+            CHECK(tb.heat_ratio_at(15.0).value_or(9.0) < 3.0);
+        }
+    }
+
+    // ── 1.6 冷水机没转（水只有一点点流动、TEC 又弱）：制冷那一半不采用，原来的加热比留着 ──
+    {
+        RealDryBlockPlant plant(24.0, 24.8, 101);
+        plant.chilled = 0.08; plant.tec_k = 0.10;
+        AutoTuner tuner;
+        TuneOptions opt;
+        opt.t_high = 65.0; opt.t_low = 10.0; opt.heat_duty = 60.0; opt.cool_duty = 80.0;
+        tuner.start(opt, seed_table, 35.0, 880.0);
+        for (int k = 0; k < 9000 && tuner.active(); k++) {
+            const auto [tj_m, tr_m] = plant.read_sensors();
+            const TuneStepOut cmd = tuner.tick(0.5, tj_m, tr_m);
+            plant.step(0.5, cmd.device_duty, cmd.output_on, cmd.side == HeatSide::Tec, cmd.valve_open,
+                       cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running);
+        }
+        const TuneStatus st = tuner.status();
+        CHECK(st.phase == TunePhase::Done && st.result.has_value());
+        if (st.result) {
+            CHECK(st.result->cool_weak);
+            CHECK(st.note.find("制冷太弱") != std::string::npos);
+            for (const GainRow& r : st.result->rows)
+                CHECK(r.heat_ratio && std::fabs(*r.heat_ratio - *seed_table.heat_ratio_at(r.temp)) < 0.006);
+        }
+    }
+
     // ── 2. 空釜无 Tr 读数整定：只标定内环，不破坏原有外环 tw / τ ──
     {
         RealDryBlockPlant plant(25.0, 25.0, 404);
@@ -298,6 +358,24 @@ int main(int argc, char** argv) {
         CHECK(std::fabs(call({{"cmd", "gains.get"}, {"ch", 2}})["tune"]["fast_boost_max"].get<double>() - 25.0) < 1e-6);
         CHECK(std::fabs(call({{"cmd", "gains.get"}, {"ch", 1}})["tune"]["fast_boost_max"].get<double>() - 60.0) < 1e-6);
 
+        // 冷水机启用了却用不了：不许整定（以前一声不响地照整，低温几行全是错的）。停用了 = 人自己管，放行
+        {
+            auto dev = std::make_shared<json>(json{{"key", "chiller"}, {"ok", false}, {"problem", "没答话"}, {"problem_t", "没答话"}, {"problem_args", json::array()}});
+            app.comm_info = [dev] { return json{{"sim", false}, {"status", json::array({*dev})}}.dump(); };
+            const json on = {{"key", "chiller"}, {"enabled", true}}, off = {{"key", "chiller"}, {"enabled", false}};
+            CHECK(call({{"cmd", "settings.set"}, {"device", on}})["ok"] == true);
+            const json bad = call({{"cmd", "tune.start"}, {"ch", 1}, {"t_high", 55.0}, {"t_low", 12.0}});
+            CHECK(bad["ok"] == false && bad["error"].get<std::string>().find("没答话") != std::string::npos);
+            (*dev)["ok"] = true; (*dev)["problem_t"] = "起停方式是「本地」：远程开关机它不理，去冷水机面板上改成「本地+远程」";
+            CHECK(call({{"cmd", "tune.start"}, {"ch", 1}, {"t_high", 55.0}, {"t_low", 12.0}})["ok"] == false);
+            CHECK(call({{"cmd", "settings.set"}, {"device", off}})["ok"] == true);
+            CHECK(call({{"cmd", "tune.start"}, {"ch", 2}, {"t_high", 55.0}, {"t_low", 12.0}})["ok"] == true);
+            CHECK(call({{"cmd", "tune.stop"}, {"ch", 2}})["ok"] == true);
+            for (int k = 0; k < 200; k++) { app.tick(); sim.advance(0.5); }
+            (*dev)["problem_t"] = "";
+            CHECK(call({{"cmd", "settings.set"}, {"device", on}})["ok"] == true);      // 好着的冷水机不拦，下面照常整定
+        }
+
         // 在通道 1 启动一键自整定并跑到完成，验证通道 1 自动存盘而通道 2 仍保持 17.77
         CHECK(call({{"cmd", "tune.start"}, {"ch", 1}, {"t_high", 55.0}, {"t_low", 12.0}, {"heat_duty", 70.0}, {"chiller_stop_delay_s", 2.0}})["ok"] == true);
         // 整定运行期间再开通道 2 整定应被拒绝（共用冷却水路）
@@ -314,6 +392,25 @@ int main(int argc, char** argv) {
         const json g1 = call({{"cmd", "gains.get"}, {"ch", 1}});
         CHECK(g1["rows"].size() == 8 && !g1["tune"]["tuned_at"].get<std::string>().empty());
         CHECK(std::fabs(call({{"cmd", "gains.get"}, {"ch", 2}})["rows"][0]["kp"].get<double>() - 17.77) < 1e-6);
+
+        // 快速升温时夹套给到 180 ℃（用户 2026-12-22 定的，原来 150）
+        {
+            for (int k = 0; k < 10; k++) { app.tick(); sim.advance(0.5); }
+            const json go = call({{"cmd", "temp.start"}, {"ch", 1}, {"mode", "reactor"}, {"target", 135.0}});
+            if (go["ok"] != true) std::printf("开不了控温：%s\n", go.dump().c_str());
+            CHECK(go["ok"] == true);
+            double top = 0.0;
+            for (int k = 0; k < 400; k++) {
+                app.tick();
+                sim.advance(0.5);
+                const json s = call({{"cmd", "state"}})["ch"][0]["tj_sp"];
+                if (s.is_number()) top = std::max(top, s.get<double>());
+            }
+            std::printf("[夹套上限] 去 135 ℃ 时夹套目标最高 %.1f ℃\n", top);
+            CHECK(top > 175.0 && top <= 180.0 + 1e-6);
+            CHECK(call({{"cmd", "temp.stop"}, {"ch", 1}})["ok"] == true);
+            for (int k = 0; k < 80; k++) { app.tick(); sim.advance(0.5); }
+        }
 
         // 模拟重启 CoreApp：两通道独立增益表与独立硬件参数完整恢复
         {

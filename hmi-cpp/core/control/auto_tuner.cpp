@@ -43,6 +43,8 @@ const char* phase_code_of(TunePhase p) {
     }
 }
 
+constexpr double kWeakCoolRate = 0.10;       // K/s，夹套 35 ℃、100% TEC
+
 // 用实测散点拟合一条平缓的线性趋势 rate(T) = a + b * (T - 35)，单点或空点时平滑退化
 void fit_rate_line(const std::vector<std::pair<double, double>>& pts, double fallback, double min_v, double max_v,
                    double& a_at_35, double& slope_per_k) {
@@ -481,6 +483,42 @@ TuneStepOut AutoTuner::tick(double dt, double tj, std::optional<double> tr) {
     return cmd;
 }
 
+// 制冷能力跟夹套温度不是一条直线：热的时候平、过了 40 ℃ 往下掉得快（TEC 两面温差越来越大，效率跟着掉）。
+// 拿一条直线去拟合，低温那几行就是错的，斜率和 35 ℃ 的值还会顶到边界上。所以量到的范围里照实测点插值；
+// 比最冷的那个点还低的，按最冷那一段的走势往下推；比最热的还高的，按最热那几个点的平均
+double AutoTuner::cool_rate_at(double temp) const {
+    std::vector<SlopeSample> v = cool_samples_;
+    if (v.empty()) return 0.18;
+    std::sort(v.begin(), v.end(), [](const SlopeSample& a, const SlopeSample& b) { return a.temp < b.temp; });
+    const int n = static_cast<int>(v.size());
+    std::vector<double> y(n);
+    for (int i = 0; i < n; i++) {                // 相邻三点平均，压一压斜率读数的抖动
+        const int lo = std::max(0, i - 1), hi = std::min(n - 1, i + 1);
+        double sum = 0.0;
+        for (int k = lo; k <= hi; k++) sum += v[k].rate_100;
+        y[i] = sum / (hi - lo + 1);
+    }
+    constexpr double kMin = 0.02, kMax = 0.75;
+    if (temp <= v.front().temp) {
+        const int m = std::min(n - 1, 4);
+        const double span = m > 0 ? v[m].temp - v[0].temp : 0.0;
+        const double slope = span > 3.0 ? clampd((y[m] - y[0]) / span, 0.0, 0.012) : 0.0;
+        return clampd(y[0] + slope * (temp - v.front().temp), kMin, kMax);
+    }
+    if (temp >= v.back().temp) {
+        double sum = 0.0;
+        const int m = std::min(n, 4);
+        for (int k = n - m; k < n; k++) sum += v[k].rate_100;
+        return clampd(sum / m, kMin, kMax);
+    }
+    for (int i = 1; i < n; i++) {
+        if (temp > v[i].temp) continue;
+        const double f = (temp - v[i - 1].temp) / std::max(1e-6, v[i].temp - v[i - 1].temp);
+        return clampd(y[i - 1] + (y[i] - y[i - 1]) * f, kMin, kMax);
+    }
+    return clampd(y[n - 1], kMin, kMax);
+}
+
 void AutoTuner::synthesize() {
     TuneResult res;
     res.lh_s = clampd(lh_s_, 2.0, 40.0);
@@ -491,16 +529,17 @@ void AutoTuner::synthesize() {
         : 1.5;
     res.tau_h_s = t_peak_ > 1.5 ? clampd(1.20 * t_peak_, 6.0, 42.0) : 8.0;
 
-    std::vector<std::pair<double, double>> h_pts, c_pts;
+    std::vector<std::pair<double, double>> h_pts;
     for (const auto& s : heat_samples_) h_pts.push_back({s.temp, s.rate_100});
-    for (const auto& s : cool_samples_) c_pts.push_back({s.temp, s.rate_100});
 
     double kh35 = 0.22, kh_slope = -0.0004;
-    double kc35 = 0.18, kc_slope = 0.0010;
+    const double kc35 = cool_rate_at(35.0);
     fit_rate_line(h_pts, 0.22, 0.04, 0.70, kh35, kh_slope);
-    fit_rate_line(c_pts, 0.18, 0.04, 0.75, kc35, kc_slope);
     res.kh_mid = kh35;
     res.kc_mid = kc35;
+    // 夹套 35 ℃ 时满功率一分钟降不到 6 ℃（好的时候 11 ℃ 上下）：水没在走、水太热，或者 TEC 有问题。
+    // 拿这种数去算，低温几行的加热比全顶到上限，等冷水机好了 TEC 就会出力过头、来回摆——所以制冷那一半不采用
+    res.cool_weak = kc35 < kWeakCoolRate;
 
     // 热夹套制动速率 rc_nom：取 35~60 ℃ 区间的实测 TEC 速率折算到满量程 max_duty（保守乘 0.92 裕度）
     double rc_sum = 0.0;
@@ -515,6 +554,8 @@ void AutoTuner::synthesize() {
     res.rc_nom = clampd(0.86 * rc_est, 0.08, 0.42);
 
     // 若整定过程中釜内 Tr 探头有效且温变 ≥ 1.6 K（说明釜内装有液体并开着搅拌），同步拟合二阶釜壁滞后 tw、釜时间常数 tau 与稳态偏置！
+    // 稳态偏置（夹套要比釜内高多少才稳得住）随温度涨多快，各种料差得很远：水大约每度 0.06 K，硅油 0.15 ~ 0.2 K
+    //（2026-12-22 现场：100 cSt 硅油在 134 ℃ 差 20 K，按 0.065 推只有 8 K）。所以斜率也一起认，不能写死
     res.tw = fb_tw_;
     res.tau = fb_tau_;
     double b25_fit = 1.6, b_slope_fit = 0.06;
@@ -528,17 +569,17 @@ void AutoTuner::synthesize() {
         }
     }
 
-    if (tr_valid_n >= 40 && (tr_hi - tr_lo) >= 1.6) {
+    const bool tr_moved = tr_valid_n >= 40 && (tr_hi - tr_lo) >= 1.6;
+    if (tr_moved) {
         double best_score = 1e9, best_rmse = 1e9;
-        double best_tw = fb_tw_, best_tau = fb_tau_, best_b25 = 1.2;
+        double best_tw = fb_tw_, best_tau = fb_tau_, best_b25 = 1.2, best_slope = 0.065;
         const bool has_b_prior = outer_trace_[0].has_tr && std::fabs(outer_trace_[0].tj - outer_trace_[0].tr) <= 4.5;
-        const double b_prior = has_b_prior
-            ? clampd((outer_trace_[0].tj - outer_trace_[0].tr) - 0.065 * (outer_trace_[0].tr - 25.0), 0.4, 2.8)
-            : 1.2;
         static const double kTwGrid[] = {12, 16, 22, 30, 42, 58, 80, 110, 145, 180};
-        static const double kTauGrid[] = {360, 500, 650, 820, 900, 980, 1180, 1450, 1800};
+        static const double kTauGrid[] = {360, 500, 650, 820, 900, 980, 1080, 1180, 1300, 1450, 1800};
         static const double kBGrid[] = {0.5, 0.9, 1.3, 1.8, 2.4};
+        static const double kSlopeGrid[] = {0.03, 0.05, 0.065, 0.08, 0.10, 0.12, 0.14, 0.16, 0.18, 0.20, 0.22};
 
+        const double w_slope = 0.10 * std::max(1.0, 60.0 / (tr_hi - tr_lo));
         std::vector<double> w2_buf(outer_trace_.size(), 0.0);
         for (double tw_c : kTwGrid) {
             double w1 = outer_trace_[0].tj, w2 = outer_trace_[0].tj;
@@ -549,14 +590,17 @@ void AutoTuner::synthesize() {
                 w2 += (w1 - w2) * (1.0 - std::exp(-dt / (0.74 * tw_c)));
                 w2_buf[i] = w2;
             }
-            for (double tau_c : kTauGrid) {
+            for (double tau_c : kTauGrid) for (double sl_c : kSlopeGrid) {
+                const double b_prior = has_b_prior
+                    ? clampd((outer_trace_[0].tj - outer_trace_[0].tr) - sl_c * (outer_trace_[0].tr - 25.0), 0.4, 2.8)
+                    : 1.2;
                 for (double b_c : kBGrid) {
                     double tr_s = outer_trace_[0].tr;
                     double err2 = 0.0;
                     size_t cnt = 0;
                     for (size_t i = 1; i < outer_trace_.size(); i++) {
                         const double dt = std::max(0.1, outer_trace_[i].t - outer_trace_[i - 1].t);
-                        const double b_cur = b_c + 0.065 * (tr_s - 25.0);
+                        const double b_cur = b_c + sl_c * (tr_s - 25.0);
                         tr_s += dt * (w2_buf[i] - tr_s - b_cur) / tau_c;
                         if (outer_trace_[i].has_tr) {
                             const double e = outer_trace_[i].tr - tr_s;
@@ -565,24 +609,28 @@ void AutoTuner::synthesize() {
                         }
                     }
                     const double rmse = cnt > 0 ? std::sqrt(err2 / static_cast<double>(cnt)) : 1e9;
-                    const double score = rmse + (has_b_prior ? 0.035 * std::fabs(b_c - b_prior) : 0.0);
+                    // 斜率和 tau 在短的一段里分不开，釜温走得越短越往常见的 0.065 上靠：估小了只是到得慢，估大了会冲过头。
+                    // 要认准硅油这类料，加热段得到 100 ℃ 以上（仿真：135 ℃ 的温差差 3 K 以内；只到 65 ℃ 就认不出来）
+                    const double score = rmse + (has_b_prior ? 0.035 * std::fabs(b_c - b_prior) : 0.0) + w_slope * std::fabs(sl_c - 0.065);
                     if (score < best_score) {
                         best_score = score;
                         best_rmse = rmse;
                         best_tw = tw_c;
                         best_tau = tau_c;
                         best_b25 = b_c;
+                        best_slope = sl_c;
                     }
                 }
             }
         }
-        if (best_rmse < 0.45) {
+        res.outer_rmse = best_rmse;
+        // 稠的料搅不太匀，釜内读数本来就一跳一跳的，走得越远跳得越多：残差按走过的温差放宽，最多 0.9 K
+        if (best_rmse < clampd(0.012 * (tr_hi - tr_lo), 0.45, 0.9)) {
             res.outer_identified = true;
             res.tw = clampd(best_tw, 12.0, 220.0);
             res.tau = clampd(best_tau, 320.0, 2200.0);
-            res.outer_rmse = best_rmse;
             b25_fit = best_b25;
-            b_slope_fit = 0.065;
+            b_slope_fit = best_slope;
         }
     }
 
@@ -593,11 +641,9 @@ void AutoTuner::synthesize() {
     const double tau_c = std::max(16.0, 1.30 * l_eff + 0.20 * res.tau_h_s);
 
     for (double t_row : kTemps) {
-        // 电热升温速率在高温略受散热衰减；TEC 降温速率在低温受帕尔贴温差 COP 衰减、高温受冷水导热增强
+        // 电热升温速率在高温略受散热衰减；TEC 降温速率照实测点来，见 cool_rate_at
         const double kh_t = clampd(kh35 + kh_slope * (t_row - 35.0) - 0.0003 * std::max(0.0, t_row - 50.0), 0.04, 0.65);
-        const double cop_cold = t_row < 20.0 ? clampd(1.0 - (20.0 - t_row) / 68.0, 0.35, 1.0) : (1.0 + 0.003 * (t_row - 20.0));
-        const double kc_base = clampd(kc35 + kc_slope * (clampd(t_row, 10.0, 70.0) - 35.0), 0.04, 0.70);
-        const double kc_t = clampd(kc_base * (t_row < 15.0 ? cop_cold : 1.0), 0.035, 0.75);
+        const double kc_t = cool_rate_at(t_row);
 
         const double kh_per_pct = kh_t / 100.0;
         const double kp = clampd(1.0 / (kh_per_pct * (tau_c + l_eff)), 5.0, 32.0);
@@ -605,7 +651,8 @@ void AutoTuner::synthesize() {
         const double ki = clampd(kp / ti, 0.025, 0.35);
         const double td = clampd(0.35 * l_eff + 0.32 * res.tau_h_s, 5.0, 16.0);
         const double kd = clampd(kp * td, 25.0, 240.0);
-        const double hr = clampd(kh_t / kc_t, 0.35, 4.50);
+        double hr = clampd(kh_t / kc_t, 0.35, 4.50);
+        if (res.cool_weak) hr = prev_table_.heat_ratio_at(t_row).value_or(hr);
 
         GainRow row;
         row.temp = t_row;
@@ -615,16 +662,25 @@ void AutoTuner::synthesize() {
         row.heat_ratio = std::round(hr * 100.0) / 100.0;
 
         if (res.outer_identified) {
-            row.steady_bias = std::round(std::max(0.3, b25_fit + b_slope_fit * (t_row - 25.0)) * 10.0) / 10.0;
+            // 釜内没到过的低温不拿这条直线去推（会一路推到 0 以下）：原来的表里有保温时量过的就留着，但不高过这次认出来的
+            const double t_fit = std::max(t_row, tr_lo - 3.0);
+            double b = std::max(0.3, b25_fit + b_slope_fit * (t_fit - 25.0));
+            if (t_row < t_fit) if (auto sb = prev_table_.steady_bias_at(t_row)) if (*sb > 0.0) b = std::min(b, *sb);
+            row.steady_bias = std::round(b * 10.0) / 10.0;
         } else if (auto sb = prev_table_.steady_bias_at(t_row)) {
             row.steady_bias = std::round(*sb * 10.0) / 10.0;
         }
         res.rows.push_back(row);
     }
 
-    res.summary = "整定完成：刹车速率 " + f2s(res.rc_nom) + " K/s · 加热比 " + f2s(kh35 / std::max(0.035, kc35)) +
-                  (res.outer_identified ? (" · 釜壁滞后 " + f0s(res.tw) + " s / τ " + f0s(res.tau) + " s")
-                                        : "（釜温未大幅变化，外环 tw/τ 保留原值）");
+    const std::string outer_text = res.outer_identified ? "釜壁滞后 " + f0s(res.tw) + " s / τ " + f0s(res.tau) + " s"
+                                   : tr_moved           ? "釜温和模型对不上（差 " + f2s(res.outer_rmse) + " K），外环 tw/τ 保留原值"
+                                                        : std::string("釜温未大幅变化，外环 tw/τ 保留原值");
+    if (res.cool_weak)
+        res.summary = "只更新了加热参数：制冷太弱，夹套 35 ℃ 时满功率一分钟只降 " + f1s(kc35 * 60.0) +
+                      " ℃（正常 10 ℃ 上下）。先看冷水机转没转、水凉不凉，再整定一次 · " + outer_text;
+    else
+        res.summary = "整定完成：刹车速率 " + f2s(res.rc_nom) + " K/s · 加热比 " + f2s(kh35 / std::max(0.035, kc35)) + " · " + outer_text;
     result_ = res;
 }
 

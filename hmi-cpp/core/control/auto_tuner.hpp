@@ -53,6 +53,7 @@ struct TuneResult {
     double tw = 35.0;                   // 实测夹套→釜壁热滞后（s）
     double tau = 880.0;                 // 实测釜内时间常数（s）
     double outer_rmse = 0.0;            // 外环模型全段拟合残差（K）
+    bool cool_weak = false;             // 制冷弱得不像话（多半是冷水机没转）：制冷那一半没采用，加热比和刹车速率沿用原来的
     std::string summary;                // 整定结果简述
 };
 
@@ -115,6 +116,7 @@ private:
     void enter_cooldown(TunePhase final_after_water, const std::string& reason);
     void synthesize();
     double sliding_slope(double window_s) const;
+    double cool_rate_at(double temp) const;     // 100% TEC 在这个夹套温度下的降温速率（K/s），照实测点来
 
     TuneOptions opt_{};
     GainTable prev_table_{};

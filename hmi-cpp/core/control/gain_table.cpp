@@ -114,4 +114,11 @@ std::optional<double> GainTable::steady_bias_at(double temp) const {
     return *near->steady_bias + slope * (temp - near->temp);
 }
 
+std::optional<double> GainTable::steady_bias_hot(double temp) const {
+    std::vector<GainRow> rows;
+    for (auto& r : rows_) if (r.steady_bias) rows.push_back(r);
+    if (rows.size() < 6 || temp <= rows.back().temp) return steady_bias_at(temp);
+    return GainTable(std::vector<GainRow>(rows.end() - 4, rows.end())).steady_bias_at(temp);
+}
+
 }  // namespace tec

@@ -128,9 +128,12 @@ ChannelConfig CoreApp::make_channel_cfg(int c) const {
     cfg.outer.tw = tn.tw;
     cfg.outer.fast.enabled = tn.fast_boost_max > 0.0;
     cfg.outer.fast.boost_max = tn.fast_boost_max;
+    // 快速升温时夹套最高给到 180 ℃（用户 2026-12-22 定的，原来 150：硅油稳在 135 ℃ 夹套就要 155 ℃，150 等于没加码）。
+    // 离夹套超温联锁至少留 10 K
+    cfg.outer.fast.tj_cap = std::min(180.0, settings_.limits[c].tj_max - 10.0);
     cfg.outer.fast.rc_nom = tn.rc_nom;
     cfg.outer.fast.heater_mom_gain = tn.heater_mom_gain;
-    cfg.outer.fast.bias_start = [this, c](double t) { return table_[c].steady_bias_at(t).value_or(0.0); };
+    cfg.outer.fast.bias_start = [this, c](double t) { return table_[c].steady_bias_hot(t).value_or(0.0); };
     return cfg;
 }
 
@@ -206,7 +209,7 @@ void CoreApp::check_tune_done(double t) {
                 station_->locked([&] { table_[c] = t_new; });
             }
             ChannelTuneParams& tn = settings_.tune[c];
-            tn.rc_nom = ts.result->rc_nom;
+            if (!ts.result->cool_weak) tn.rc_nom = ts.result->rc_nom;      // 制冷没量准的那次，刹车速率也不算数
             tn.heater_mom_gain = ts.result->heater_mom_gain;
             if (ts.result->outer_identified) {
                 tn.tw = ts.result->tw;
@@ -223,6 +226,24 @@ void CoreApp::check_tune_done(double t) {
             note_event(c, "core", "", "tune.done", {ts.result->summary});
         }
     }
+}
+
+// 自整定要靠冷水机把 TEC 的热带走。设置里启用了、实际却用不了的，开机时会被当成「没接」（见 RealDevices），
+// 控温照走、也不报警；拿来整定就会整出一张错表（2026-12-22 现场那张，低温几行的加热比全顶在 4.5）。返回空 = 没毛病
+Text CoreApp::chiller_problem() const {
+    const DeviceComm* d = settings_.device("chiller");
+    if (!d || !d->enabled) return {};
+    for (const DeviceHealth& h : station_->health()) if (h.key == "chiller" && !h.ok) return Text{"冷水机通讯中断", {}};
+    if (!comm_info) return {};
+    const json x = json::parse(comm_info(), nullptr, false);
+    if (!x.is_object() || x.value("sim", false) || !x.contains("status") || !x["status"].is_array()) return {};
+    for (const json& s : x["status"]) {
+        if (s.value("key", std::string()) != "chiller") continue;
+        const std::string why = s.value("problem_t", std::string());
+        if (!why.empty()) return Text{why, s.value("problem_args", std::vector<std::string>())};     // 起停方式是「本地」的也在这里：连得上但开不动
+        if (!s.value("ok", true)) return Text{"没连上", {}};
+    }
+    return {};
 }
 
 // 检测要占住串口，那段时间一拍也不走，自整定的出力没人盯，所以这些在跑的时候都不许检测
@@ -1308,8 +1329,10 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                 opt_t.max_duty = cfg_[c].max_duty;
                 opt_t.chiller_stop_delay_s = q.value("chiller_stop_delay_s", cfg_[c].sw.chiller_stop_delay_s);
                 const SafetyLimits L = station_->limits(c);
+                const Text chiller_why = chiller_problem();
                 if (any_busy) r = fail("有通道正在运行（两个工位共用冷却水路，先把两个通道都停下来再开始自整定）");
                 else if (!snap.comm_ok || !std::isfinite(cur_tj)) r = fail("当前读不到夹套温度，无法开始自整定");
+                else if (!chiller_why.t.empty()) r = fail(compose("冷水机用不了，低温会整错：{0}（手动开的冷水机，请在「通信设置」里停用它再整定）", {chiller_why}));
                 else if (opt_t.t_high < cur_tj + 10.0) r = fail("最高整定温度至少要比当前夹套温度高 10 ℃");
                 else if (opt_t.t_high > L.tj_max - 10.0 || opt_t.t_high > 140.0) r = fail("最高整定温度过高（请设在 140 ℃ 以内且留 10 ℃ 安全余量）");
                 else if (opt_t.t_low < L.tj_min + 5.0 || opt_t.t_low < -25.0 || opt_t.t_low > opt_t.t_high - 20.0) r = fail("最低制冷温度范围不对（需低于最高温度至少 20 ℃）");
@@ -1344,7 +1367,7 @@ std::string CoreApp::handle(const std::string& line, bool remote, const std::str
                     r["result"] = {{"lh_s", ts.result->lh_s}, {"tau_h_s", ts.result->tau_h_s}, {"kh_mid", ts.result->kh_mid}, {"kc_mid", ts.result->kc_mid},
                                    {"rc_nom", ts.result->rc_nom}, {"heater_mom_gain", ts.result->heater_mom_gain},
                                    {"outer_identified", ts.result->outer_identified}, {"tw", ts.result->tw}, {"tau", ts.result->tau},
-                                   {"outer_rmse", ts.result->outer_rmse}, {"summary", ts.result->summary}, {"rows", rows_j}};
+                                   {"outer_rmse", ts.result->outer_rmse}, {"cool_weak", ts.result->cool_weak}, {"summary", ts.result->summary}, {"rows", rows_j}};
                 }
             }
             else r = fail(compose("不认识的命令：{0}", {val(cmd)}));

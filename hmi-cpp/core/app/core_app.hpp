@@ -156,6 +156,7 @@ private:
     void watch_changes();
     // Helm 接管的那几个工位：电脑多久没说话了，该报警的报警、该自己收尾的收尾（每拍调，拿着 m_）
     void flow_watch(double t);
+    Text chiller_problem() const;               // 冷水机启用了却用不了的原因；空 = 没毛病（或者没启用）
     bool scan_blocked() const;                  // 有东西在跑，不许占串口做自动检测
     // 收尾：序列记成结束、停加料、转到这个流程的安全温度（尽快），搅拌不动。电脑断开太久和 Helm 走「中途停止」都走这里
     void flow_safe_stop(int c, double t, const std::string& why);

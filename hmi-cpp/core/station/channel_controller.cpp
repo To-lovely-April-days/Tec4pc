@@ -13,7 +13,7 @@ void ChannelController::begin(ControlMode mode) {
     k_ = 0;
     OuterParams op = cfg_.outer;
     if (op.fast.enabled && !op.fast.bias_start) {
-        op.fast.bias_start = [this](double t) { return table_.steady_bias_at(t).value_or(0.0); };
+        op.fast.bias_start = [this](double t) { return table_.steady_bias_hot(t).value_or(0.0); };
     }
     // 每次开控都从干净的状态起：上一炉认出来的东西不带到这一炉（料可能换了）
     outer_ = std::make_unique<OuterLoop>(op);

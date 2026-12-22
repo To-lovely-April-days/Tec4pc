@@ -31,6 +31,9 @@ public:
     std::optional<double> heat_ratio_at(double temp) const;
     // 维持温差的起点。表内插值；表外按各行的最小二乘斜率（夹在 0.02…0.30 K/K）从最近一行往外推，最远推 80 K，再远就不给
     std::optional<double> steady_bias_at(double temp) const;
+    // 控温时用的：表里有的范围和上面一样；比最热一行还高的，只按最热 4 行的走势往上推。
+    // 低温几行到底了是平的，8 行一起算会把斜率拉低，135 ℃ 的温差就估少了（硅油少 2 ~ 4 K，提前刹车、后半程慢爬）
+    std::optional<double> steady_bias_hot(double temp) const;
 
 private:
     std::vector<GainRow> rows_;

@@ -530,6 +530,7 @@ Tr 探头（宇电四路模块）	Tr probe (Yudian 4-ch)
 设备名称不能是空的	The device name cannot be empty						
 设备名称里不能有控制字符	The device name cannot contain control characters						
 设备名称最多 32 个字	The device name can be at most 32 characters						
+冷水机通讯中断	Chiller comms lost						
 安全联锁	Safety interlock						
 进入第 	Entering step 						
 这一炉结束	Run finished						
@@ -662,6 +663,7 @@ Kp 要大于 0，Ki、Kd 不能是负的	Kp must be above 0; Ki and Kd cannot be
 增益表没存进去（文件写不了）	The gain table was not saved (the file could not be written)						
 有通道正在运行（两个工位共用冷却水路，先把两个通道都停下来再开始自整定）	A channel is running (both stations share the cooling water — stop both before auto-tuning)						
 当前读不到夹套温度，无法开始自整定	No jacket temperature reading — cannot start the auto-tune						
+冷水机用不了，低温会整错：{0}（手动开的冷水机，请在「通信设置」里停用它再整定）	Chiller unavailable, cold tuning would be wrong: {0} (if you run it by hand, disable it in Communication first)						
 最高整定温度至少要比当前夹套温度高 10 ℃	The top tuning temperature must be at least 10 ℃ above the jacket now						
 最高整定温度过高（请设在 140 ℃ 以内且留 10 ℃ 安全余量）	Top tuning temperature too high (keep it under 140 ℃ with 10 ℃ of margin)						
 最低制冷温度范围不对（需低于最高温度至少 20 ℃）	Bottom cooling temperature out of range (at least 20 ℃ below the top)						
@@ -692,7 +694,6 @@ PID自整定	PID auto-tune
 开始夹套控温	Jacket control started						
 停止控温，搅拌保持	Control stopped, stirring kept						
 安全联锁：	Safety interlock: 						
-冷水机通讯中断	Chiller comms lost						
 釜内温度探头通讯中断	Reactor probe comms lost						
 工位 A 搅拌器通讯中断	Station A stirrer comms lost						
 工位 B 搅拌器通讯中断	Station B stirrer comms lost						
@@ -1038,6 +1039,7 @@ TEC 制冷 {0} %	TEC cooling {0} %
 开	On						
 本通道标定参数：釜壁滞后 tw {0} s · 釜时间常数 τ {1} s · 刹车速率 {2} K/s · 电热余热 {3} K	Calibrated: wall lag tw {0} s · time constant τ {1} s · braking {2} K/s · residual heat {3} K						
 提示：检测到当前搅拌未开启（0 rpm）；若釜内装有液体，建议先开 300 rpm 搅拌再启动自整定	Note: the stirrer is off (0 rpm); with liquid in the reactor, start it at 300 rpm before auto-tuning						
+制冷没量准：加热比和刹车速率没有改，还是原来的	Cooling not measured well: heat ratio and brake rate left unchanged						
 已自动生成 8 行平滑增益表并写入通道 {0} 独立文件，无需重启已直接生效	An 8-row smoothed gain table was written to channel {0}'s own file — already in effect, no restart						
 上次整定时间：{0}（两工位增益表与硬件参数各自独立保存）	Last tuned {0} (each station keeps its own gain table and hardware settings)						
 跑完自动更新本通道 8 行增益表与外环参数并存盘，无需重启直接生效	When it finishes, this channel's gain table and outer-loop settings are saved and take effect at once						
