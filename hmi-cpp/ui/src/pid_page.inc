@@ -306,7 +306,7 @@ void tune_dlg_refresh() {
         u.set_text("td.res2", "提示：检测到当前搅拌未开启（0 rpm）；若釜内装有液体，建议先开 300 rpm 搅拌再启动自整定");
         u.set_text_color("td.res2", 0xE07B00);
     } else if (ph == "done" && ts.contains("result") && ts["result"].value("cool_weak", false)) {
-        u.set_text("td.res2", "制冷没量准：加热比和刹车速率没有改，还是原来的");
+        u.set_text("td.res2", "制冷没量准：加热比和刹车速率只往稳里改，查好冷却水再整定一次");
         u.set_text_color("td.res2", 0xE07B00);
     } else if (ph == "done" && ts.contains("result")) {
         u.set_text_raw("td.res2", ui::fmt("已自动生成 8 行平滑增益表并写入通道 {0} 独立文件，无需重启已直接生效", {std::to_string(ci + 1)}));

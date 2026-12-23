@@ -273,4 +273,4 @@ add_test(NAME test_tls COMMAND test_tls)
 
 add_executable(test_auto_tuner tests/test_auto_tuner.cpp)
 target_link_libraries(test_auto_tuner PRIVATE tec_core_lib)
-add_test(NAME test_auto_tuner COMMAND test_auto_tuner ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv)
+add_test(NAME test_auto_tuner COMMAND test_auto_tuner ${CMAKE_CURRENT_SOURCE_DIR}/testdata/gain-table-run1110.csv ${CMAKE_CURRENT_SOURCE_DIR}/testdata/tune-oil-135.csv)

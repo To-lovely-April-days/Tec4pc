@@ -45,6 +45,10 @@ const char* phase_code_of(TunePhase p) {
 
 constexpr double kWeakCoolRate = 0.10;       // K/s，夹套 35 ℃、100% TEC
 
+// 夹套自己和外面换热（1/s，乘温差就是夹套每秒变多少度）。2026-12-22、12-23 两炉真机：散给环境 0.0003，和釜内换热 0.0009 ~ 0.0013
+constexpr double kJacketAmb = 0.0003;
+constexpr double kJacketVessel = 0.0010;
+
 // 用实测散点拟合一条平缓的线性趋势 rate(T) = a + b * (T - 35)，单点或空点时平滑退化
 void fit_rate_line(const std::vector<std::pair<double, double>>& pts, double fallback, double min_v, double max_v,
                    double& a_at_35, double& slope_per_k) {
@@ -421,9 +425,12 @@ TuneStepOut AutoTuner::tick(double dt, double tj, std::optional<double> tr) {
             const double drop = tj_cool_start_ - tj;
 
             if (phase_t_ >= 12.0 && tj <= last_cool_bin_t_ - 3.5 && cool_rate > 0.005) {
-                const double tr_ref = tr.value_or(tj_amb_);
-                const double passive_help = 0.00075 * std::max(0.0, tj - tj_amb_) + 0.00070 * std::max(0.0, tj - tr_ref);
-                const double net_tec_rate = std::max(0.02, cool_rate - passive_help);
+                // 夹套降温 = TEC 拉的 + 自己散掉的。釜里比夹套热的时候反过来，是釜里的热在往夹套回，TEC 得先把它抵掉——
+                // 漏了这一项，高温整定会把好好的制冷量成「太弱」（2026-12-23 现场：整到 135 ℃，夹套 35 ℃ 时釜里还有 59 ℃，
+                // 5.7 ℃/min 量成了 3.4）。没有釜内读数就不知道往哪边走，只扣散掉的
+                const double vessel = tr ? tj - *tr : std::max(0.0, tj - tj_amb_);
+                const double passive = kJacketAmb * (tj - tj_amb_) + kJacketVessel * vessel;
+                const double net_tec_rate = std::max(0.02, cool_rate - passive);
                 const double r100 = net_tec_rate / (opt_.cool_duty / 100.0);
                 cool_samples_.push_back({tj + 1.5, clampd(r100, 0.03, 0.90)});
                 last_cool_bin_t_ = tj;
@@ -538,14 +545,16 @@ void AutoTuner::synthesize() {
     res.kh_mid = kh35;
     res.kc_mid = kc35;
     // 夹套 35 ℃ 时满功率一分钟降不到 6 ℃（好的时候 11 ℃ 上下）：水没在走、水太热，或者 TEC 有问题。
-    // 拿这种数去算，低温几行的加热比全顶到上限，等冷水机好了 TEC 就会出力过头、来回摆——所以制冷那一半不采用
+    // 拿这种数去算，低温几行的加热比全顶到上限，等冷水机好了 TEC 就会出力过头、来回摆。
+    // 量到的只会比正常时候弱，所以加热比只许比原来的小（制冷更柔），不许变大
     res.cool_weak = kc35 < kWeakCoolRate;
 
-    // 热夹套制动速率 rc_nom：取 35~60 ℃ 区间的实测 TEC 速率折算到满量程 max_duty（保守乘 0.92 裕度）
+    // 热夹套制动速率 rc_nom：取 26 ~ 65 ℃ 的实测 TEC 速率折算到满量程 max_duty，再乘 0.86 留余量。
+    // 更热的不算进来：外环对 70 ℃ 以上另外加了一截（hot_brake_k），算进来就重复了，整到 135 ℃ 时会偏大
     double rc_sum = 0.0;
     int rc_cnt = 0;
     for (const auto& s : cool_samples_) {
-        if (s.temp >= 26.0) {
+        if (s.temp >= 26.0 && s.temp <= 65.0) {
             rc_sum += s.rate_100 * (opt_.max_duty / 100.0);
             rc_cnt++;
         }
@@ -652,7 +661,7 @@ void AutoTuner::synthesize() {
         const double td = clampd(0.35 * l_eff + 0.32 * res.tau_h_s, 5.0, 16.0);
         const double kd = clampd(kp * td, 25.0, 240.0);
         double hr = clampd(kh_t / kc_t, 0.35, 4.50);
-        if (res.cool_weak) hr = prev_table_.heat_ratio_at(t_row).value_or(hr);
+        if (res.cool_weak) hr = std::min(hr, prev_table_.heat_ratio_at(t_row).value_or(hr));
 
         GainRow row;
         row.temp = t_row;
@@ -677,8 +686,8 @@ void AutoTuner::synthesize() {
                                    : tr_moved           ? "釜温和模型对不上（差 " + f2s(res.outer_rmse) + " K），外环 tw/τ 保留原值"
                                                         : std::string("釜温未大幅变化，外环 tw/τ 保留原值");
     if (res.cool_weak)
-        res.summary = "只更新了加热参数：制冷太弱，夹套 35 ℃ 时满功率一分钟只降 " + f1s(kc35 * 60.0) +
-                      " ℃（正常 10 ℃ 上下）。先看冷水机转没转、水凉不凉，再整定一次 · " + outer_text;
+        res.summary = "加热参数已更新；制冷太弱，夹套 35 ℃ 时满功率一分钟只降 " + f1s(kc35 * 60.0) +
+                      " ℃（正常 10 ℃ 上下），制冷参数只往稳里改。先看冷水机转没转、水凉不凉，再整定一次 · " + outer_text;
     else
         res.summary = "整定完成：刹车速率 " + f2s(res.rc_nom) + " K/s · 加热比 " + f2s(kh35 / std::max(0.035, kc35)) + " · " + outer_text;
     result_ = res;

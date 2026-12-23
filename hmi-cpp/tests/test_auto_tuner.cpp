@@ -258,7 +258,7 @@ int main(int argc, char** argv) {
         }
     }
 
-    // ── 1.6 冷水机没转（水只有一点点流动、TEC 又弱）：制冷那一半不采用，原来的加热比留着 ──
+    // ── 1.6 冷水机没转（水只有一点点流动、TEC 又弱）：加热比不许比原来大 ──
     {
         RealDryBlockPlant plant(24.0, 24.8, 101);
         plant.chilled = 0.08; plant.tec_k = 0.10;
@@ -278,7 +278,65 @@ int main(int argc, char** argv) {
             CHECK(st.result->cool_weak);
             CHECK(st.note.find("制冷太弱") != std::string::npos);
             for (const GainRow& r : st.result->rows)
-                CHECK(r.heat_ratio && std::fabs(*r.heat_ratio - *seed_table.heat_ratio_at(r.temp)) < 0.006);
+                CHECK(r.heat_ratio && *r.heat_ratio <= *seed_table.heat_ratio_at(r.temp) + 0.006);     // 只许更柔，不许更猛
+        }
+    }
+
+    // ── 1.7 整到 65 / 100 / 135 ℃，同一台的制冷量应当差不多：整得越高，釜里的油越热、往夹套回的热越多，不能算成 TEC 没劲 ──
+    {
+        double kc[3] = {0, 0, 0};
+        const double highs[3] = {65.0, 100.0, 135.0};
+        for (int i = 0; i < 3; i++) {
+            RealDryBlockPlant plant(24.0, 24.8, 101);
+            plant.bias_slope = 0.17;
+            AutoTuner tuner;
+            TuneOptions opt;
+            opt.t_high = highs[i]; opt.t_low = 10.0; opt.heat_duty = 60.0; opt.cool_duty = 80.0;
+            tuner.start(opt, seed_table, 35.0, 880.0);
+            for (int k = 0; k < 12000 && tuner.active(); k++) {
+                const auto [tj_m, tr_m] = plant.read_sensors();
+                const TuneStepOut cmd = tuner.tick(0.5, tj_m, tr_m);
+                plant.step(0.5, cmd.device_duty, cmd.output_on, cmd.side == HeatSide::Tec, cmd.valve_open,
+                           cmd.chiller == ChillerState::Starting || cmd.chiller == ChillerState::Running);
+            }
+            const TuneStatus st = tuner.status();
+            CHECK(st.phase == TunePhase::Done && st.result && !st.result->cool_weak);
+            if (st.result) {
+                kc[i] = st.result->kc_mid;
+                std::printf("[整到 %.0f ℃] 35 ℃ 制冷 %.1f ℃/min，刹车速率 %.3f，25 ℃ 加热比 %.2f\n", highs[i], kc[i] * 60.0, st.result->rc_nom, *st.result->rows[3].heat_ratio);
+            }
+        }
+        CHECK(std::fabs(kc[2] - kc[0]) < 0.10 * kc[0] && std::fabs(kc[1] - kc[0]) < 0.10 * kc[0]);
+    }
+
+    // ── 1.8 真机那次原样重放（2026-12-23 硅油整到 135 ℃）：漏了釜内回热时夹套 35 ℃ 只量出 3.4 ℃/min ──
+    if (argc > 2) {
+        std::vector<double> tr, tj;
+        if (std::FILE* f = std::fopen(argv[2], "r")) {
+            char line[128];
+            double a, b;
+            while (std::fgets(line, sizeof line, f)) if (std::sscanf(line, "%lf,%lf", &a, &b) == 2) { tr.push_back(a); tj.push_back(b); }
+            std::fclose(f);
+        }
+        CHECK(tj.size() > 2600);
+        AutoTuner tuner;
+        TuneOptions opt;
+        opt.t_high = 135.0; opt.t_low = 10.0; opt.heat_duty = 85.0; opt.cool_duty = 80.0;
+        tuner.start(opt, seed_table, 35.0, 880.0);
+        for (size_t k = 0; k < 2 * tj.size() && tuner.active(); k++) {
+            const size_t i = k / 2, j = std::min(i + 1, tj.size() - 1);
+            tuner.tick(0.5, k % 2 ? 0.5 * (tj[i] + tj[j]) : tj[i], tr[i]);
+        }
+        const TuneStatus st = tuner.status();
+        CHECK(st.phase == TunePhase::Done && st.result.has_value());
+        if (st.result) {
+            const TuneResult& R = *st.result;
+            std::printf("[真机重放] 35 ℃ 制冷 %.1f ℃/min，刹车速率 %.3f，cool_weak=%d outer=%d\n", R.kc_mid * 60.0, R.rc_nom, R.cool_weak ? 1 : 0, R.outer_identified ? 1 : 0);
+            CHECK(R.kc_mid * 60.0 > 5.0 && R.kc_mid * 60.0 < 6.5);
+            CHECK(R.rc_nom < 0.10);
+            // 升温像 1000 s、降温像 680 s，一组参数套不住：不许硬认，否则 135 ℃ 的温差会推成 60 K（实际 20 K）
+            CHECK(!R.outer_identified);
+            for (const GainRow& r : R.rows) CHECK(r.heat_ratio && *r.heat_ratio <= *seed_table.heat_ratio_at(r.temp) + 0.006);
         }
     }
 
