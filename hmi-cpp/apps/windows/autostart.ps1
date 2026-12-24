@@ -28,6 +28,7 @@ $ErrorActionPreference = 'Stop'
 $dir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $tpath = '\TEC\'
 $names = 'tec_core', 'tec_hmi'
+$fwName = 'TEC core'       # 防火墙里放行控制核心的那条规则叫这个名字：装的时候加、卸的时候删，都按它找
 
 function Stop-Here($msg) { Write-Host $msg -ForegroundColor Red; exit 1 }
 
@@ -57,6 +58,10 @@ if ($Remove) {
             Write-Host "本来就没装：$n"
         }
     }
+    try {
+        $r = Get-NetFirewallRule -DisplayName $fwName -ErrorAction SilentlyContinue
+        if ($r) { $r | Remove-NetFirewallRule; Write-Host '已删掉防火墙里放行控制核心的那条规则（别的电脑连不进来了）' }
+    } catch { Write-Host "防火墙里那条规则没删掉：$($_.Exception.Message)" -ForegroundColor Yellow }
     Write-Host '开机不再自动启动。正在运行的程序没有动。'
     exit 0
 }
@@ -137,12 +142,31 @@ if ($Desktop) {
     }
 }
 
+# 防火墙：放行别的电脑连控制核心（PC 上的 Helm 走 TCP 连进来，缺省端口 5020）。
+# 不放行的话能 ping 通、核心也在监听，就是连不上，Helm 也扫不到（用户 2026-12-24 现场撞上）。
+# 普通程序靠的是 Windows 第一次弹的「是否允许访问网络」那个窗口；这里界面是全屏的外壳，窗口被挡在后面没人点。
+# 那个窗口被关掉 / 点了取消，系统还会给这个程序记一条「阻止」，阻止比放行优先，所以先把那种删掉。
+# 按程序放行，不按端口：通信设置页改了监听端口不用回来改规则。程序换了文件夹要重装（和上面的任务一样）。
+# 防火墙服务停着、或者被别的安全软件接管时这几句会失败：不拦着装，装完说一声
+$fw = ''
+try {
+    Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Where-Object { $_.Program -ieq $core } |
+        Get-NetFirewallRule -ErrorAction SilentlyContinue |
+        Where-Object { $_.Action -eq 'Block' -and $_.Direction -eq 'Inbound' } | Remove-NetFirewallRule
+    Get-NetFirewallRule -DisplayName $fwName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    New-NetFirewallRule -DisplayName $fwName -Description '放行别的电脑连触摸屏的控制核心 tec_core（PC 上的 Helm）。由 install-autostart.bat 加的，uninstall-autostart.bat 会删掉' `
+        -Direction Inbound -Action Allow -Program $core -Protocol TCP -Profile Any | Out-Null
+    $fw = 'ok'
+} catch { $fw = $_.Exception.Message }
+
 Write-Host ''
 Write-Host '装好了。' -ForegroundColor Green
 Write-Host "  登录的账号：$user"
 Write-Host "  程序：      $dir"
 Write-Host "  数据目录：  $data （$why）"
 foreach ($o in $others) { Write-Host "              另外还有一处也有数据，没有用它：$o" -ForegroundColor Yellow }
+if ($fw -eq 'ok') { Write-Host '  防火墙：    已放行别的电脑连控制核心（PC 上的 Helm 能扫到、能连进来）' }
+else { Write-Host "  防火墙：    没设成（$($fw)）。PC 连不上时，在 Windows 防火墙或安全软件里手动放行 tec_core.exe" -ForegroundColor Yellow }
 Write-Host ''
 if ($Desktop) {
     Write-Host '下次这个账号登录 Windows 时，控制核心和界面会自己起来（先出桌面，再出界面）。'
